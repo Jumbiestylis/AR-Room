@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AR Room</title>
+
+<style>
+body {
+  margin: 0;
+  background: #101820;
+  color: white;
+  font-family: Arial, sans-serif;
+  text-align: center;
+}
+#intro {
+  position: absolute;
+  width: 100%;
+  top: 15%;
+}
+</style>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+  }
+}
+</script>
+</head>
+
+<body>
+
+<div id="intro">
+  <h1>AR Room</h1>
+  <p>Version 0.1</p>
+  <p>Point at a wall and tap to place your TV.</p>
+</div>
+
+<script type="module">
+
+import * as THREE from 'three';
+import { ARButton } from 'three/addons/webxr/ARButton.js';
+
+const scene = new THREE.Scene();
+
+const camera = new THREE.PerspectiveCamera(
+  70, innerWidth / innerHeight, 0.01, 50
+);
+
+const renderer = new THREE.WebGLRenderer({
+  alpha: true,
+  antialias: true
+});
+
+renderer.setSize(innerWidth, innerHeight);
+renderer.xr.enabled = true;
+
+document.body.appendChild(renderer.domElement);
+
+document.body.appendChild(
+  ARButton.createButton(renderer, {
+    requiredFeatures: ['hit-test']
+  })
+);
+
+const target = new THREE.Mesh(
+  new THREE.RingGeometry(0.035, 0.045, 32)
+    .rotateX(-Math.PI / 2),
+  new THREE.MeshBasicMaterial({
+    color: 0x00ff88,
+    side: THREE.DoubleSide
+  })
+);
+
+target.matrixAutoUpdate = false;
+target.visible = false;
+scene.add(target);
+
+const tv = new THREE.Group();
+
+const frame = new THREE.Mesh(
+  new THREE.BoxGeometry(0.85, 0.50, 0.04),
+  new THREE.MeshBasicMaterial({
+    color: 0x171717
+  })
+);
+
+tv.add(frame);
+
+const screen = new THREE.Mesh(
+  new THREE.PlaneGeometry(0.80, 0.45),
+  new THREE.MeshBasicMaterial({
+    color: 0x185fa5
+  })
+);
+
+screen.position.z = 0.021;
+tv.add(screen);
+tv.visible = false;
+scene.add(tv);
+
+const controller = renderer.xr.getController(0);
+scene.add(controller);
+
+const normal = new THREE.Vector3();
+const position = new THREE.Vector3();
+const viewer = new THREE.Vector3();
+const up = new THREE.Vector3(0, 1, 0);
+
+controller.addEventListener('select', () => {
+
+  if (!target.visible) return;
+
+  position.setFromMatrixPosition(target.matrix);
+  normal.setFromMatrixColumn(target.matrix, 1).normalize();
+
+  camera.getWorldPosition(viewer);
+
+  if (normal.dot(viewer.sub(position)) < 0) {
+    normal.negate();
+  }
+
+  const right = new THREE.Vector3()
+    .crossVectors(up, normal).normalize();
+
+  const vertical = new THREE.Vector3()
+    .crossVectors(normal, right).normalize();
+
+  tv.quaternion.setFromRotationMatrix(
+    new THREE.Matrix4().makeBasis(
+      right, vertical, normal
+    )
+  );
+
+  tv.position.copy(position)
+    .addScaledVector(normal, 0.025);
+
+  tv.visible = true;
+});
+
+let hitSource = null;
+let requested = false;
+
+renderer.xr.addEventListener('sessionstart', () => {
+  document.getElementById('intro').style.display = 'none';
+});
+
+renderer.xr.addEventListener('sessionend', () => {
+  hitSource = null;
+  requested = false;
+  target.visible = false;
+  tv.visible = false;
+  document.getElementById('intro').style.display = 'block';
+});
+
+renderer.setAnimationLoop((time, frame) => {
+
+  if (frame) {
+
+    const session = renderer.xr.getSession();
+    const reference = renderer.xr.getReferenceSpace();
+
+    if (!requested) {
+
+      requested = true;
+
+      session.requestReferenceSpace('viewer')
+        .then(space => session.requestHitTestSource({
+          space: space
+        }))
+        .then(source => {
+          hitSource = source;
+        })
+        .catch(console.error);
+    }
+
+    target.visible = false;
+
+    if (hitSource) {
+
+      const hits = frame.getHitTestResults(hitSource);
+
+      for (const hit of hits) {
+
+        const pose = hit.getPose(reference);
+        if (!pose) continue;
+
+        target.matrix.fromArray(pose.transform.matrix);
+
+        normal.setFromMatrixColumn(target.matrix, 1)
+          .normalize();
+
+        if (Math.abs(normal.y) < 0.5) {
+          target.visible = true;
+          break;
+        }
+      }
+    }
+  }
+
+  renderer.render(scene, camera);
+});
+
+window.addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+</script>
+</body>
+</html>
