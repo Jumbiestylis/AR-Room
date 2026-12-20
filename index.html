@@ -1,214 +1,304 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>AR Room</title>
-
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#101820">
+<title>AR Room 0.2</title>
 <style>
-body {
-  margin: 0;
-  background: #101820;
-  color: white;
-  font-family: Arial, sans-serif;
-  text-align: center;
-}
-#intro {
-  position: absolute;
-  width: 100%;
-  top: 15%;
-}
+*{box-sizing:border-box} [hidden]{display:none!important}
+:root{color-scheme:dark;font-family:system-ui,sans-serif;background:#101820;color:#f2f6f8}
+body{margin:0;overflow:hidden}
+canvas{position:fixed;inset:0;display:block}
+#overlay{position:fixed;inset:0;pointer-events:none;z-index:2;display:flex;flex-direction:column;padding: max(14px,env(safe-area-inset-top)) 14px max(14px,env(safe-area-inset-bottom));gap:12px}
+.panel{pointer-events:auto;background:#101820ed;border:1px solid #ffffff25;border-radius:18px;padding:14px;box-shadow:0 10px 30px #0005}
+#top{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.brand{font-weight:800;letter-spacing:-.04em;font-size:22px}.version{font-size:12px;color:#a6bec9;margin-left:6px}
+#intro{margin:auto 0;max-width:460px;width:100%;align-self:center}
+h1{font-size:32px;line-height:1.08;letter-spacing:-.04em;margin:0 0 12px}
+p{line-height:1.45;color:#b6c8d0;margin:8px 0}
+button,input,select,textarea{font:inherit;border-radius:10px;border:1px solid #ffffff30;background:#21333e;color:#fff;padding:12px;min-height:44px}
+button{font-weight:650;cursor:pointer;touch-action:manipulation}button:disabled{opacity:.38;cursor:default}
+.primary{background:#5ce5b4;color:#0e2923;border-color:transparent}
+.active{border-color:#5ce5b4;background:#21473e;color:#b8ffe4}
+.danger{color:#ffb8b8}
+.row{display:flex;gap:8px;align-items:center}.row>*{flex:1;min-width:0}
+#status{font-size:14px;line-height:1.35;color:#eaf7f3;margin:0}
+#controls{margin-top:auto;display:grid;gap:8px;max-width:560px;width:100%;align-self:center}
+#asset{display:grid;gap:6px}
+label{font-size:13px;color:#c2d3db}input[type=file]{max-width:100%;width:100%;font-size:13px}
+textarea{width:100%;resize:none;min-height:48px}
+#cross{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:26px;height:26px;border:2px solid #fff;border-radius:50%;box-shadow:0 0 0 2px #0008}
+#cross.ready{border-color:#5ce5b4}
+#count{font-size:13px;color:#a8c9c0;text-align:right}
+.small{font-size:13px}
+#start{width:100%;margin-top:12px}
+#overlay:fullscreen{background:transparent}
 </style>
-
-<script type="importmap">
-{
-  "imports": {
-    "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
-    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js"}}</script>
+</head>
+<body>
+<div id="overlay">
+  <div id="top" class="panel"><div class="brand">AR Room <span class="version">0.2</span></div><button id="end" hidden>Exit AR</button></div>
+  <section id="intro" class="panel">
+    <h1>Make the room yours.</h1>
+    <p>Add TVs, photos and messages to your walls. Look around, select objects and rearrange them.</p>
+    <p class="small">Objects stay in the room during this AR session. Exiting AR clears their positions. TVs are display placeholders, not video players yet.</p>
+    <button id="start" class="primary" disabled>Checking AR support…</button>
+    <p id="support" class="small" role="status"></p>
+  </section>
+  <div id="cross" hidden></div>
+  <section id="controls" class="panel">
+    <div class="row" id="types">
+      <button type="button" data-type="tv" class="active" aria-pressed="true">TV</button>
+      <button type="button" data-type="picture" aria-pressed="false">Photo</button>
+      <button type="button" data-type="message" aria-pressed="false">Message</button>
+    </div>
+    <div id="asset">
+      <div id="photoBox" hidden><label for="photo">Choose a photo from your phone</label><input id="photo" type="file" accept="image/*"><p id="photoStatus" class="small"></p></div>
+      <div id="messageBox" hidden><label for="message">Your wall message</label><textarea id="message" rows="2" maxlength="240" placeholder="Write something…">A little reminder.</textarea></div>
+    </div>
+    <div id="sessionControls" hidden>
+      <p id="status" role="status"></p>
+      <div class="row" style="margin:8px 0">
+        <button id="place" class="primary" disabled>Place TV</button><button id="pick" disabled>Select</button>
+      </div>
+      <div class="row">
+        <select id="objects" aria-label="Selected object"><option value="">No selection</option></select>
+        <button id="move" disabled>Move</button>
+        <button id="remove" class="danger" disabled>Delete</button>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <button id="smaller" disabled>− Size</button><button id="larger" disabled>+ Size</button>
+        <div id="count">0 objects</div>
+      </div>
+    </div>
+  </section>
+</div>
+<script type="module">
+import * as THREE from 'three';
+const $ = id => document.getElementById(id);
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(70,innerWidth/innerHeight,.01,50);
+const renderer = new THREE.WebGLRenderer({alpha:true,antialias:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio,1.5));
+renderer.setSize(innerWidth,innerHeight);
+renderer.xr.enabled=true;
+renderer.xr.setReferenceSpaceType('local');
+document.body.prepend(renderer.domElement);
+const target = new THREE.Mesh(new THREE.RingGeometry(.035,.045,32).rotateX(-Math.PI/2),
+  new THREE.MeshBasicMaterial({color:0x5ce5b4,side:THREE.DoubleSide,depthTest:false}));
+target.matrixAutoUpdate=false;target.visible=false;scene.add(target);
+const normal = new THREE.Vector3(), position = new THREE.Vector3(), viewer = new THREE.Vector3(), up = new THREE.Vector3(0,1,0);
+const direction = new THREE.Vector3(), rotation = new THREE.Quaternion(), ray = new THREE.Raycaster();
+const objects = new Map();
+let session=null, hitSource=null, type='tv', selected=null, moving=false, serial=0;
+let photo=null, photoLoad=0, trackingError='', viewerValid=false;
+const labels={tv:'TV',picture:'Photo',message:'Message'};
+const status = s => {$('status').textContent=s;};
+function changeType(next){
+  type=next;
+  for(const b of $('types').querySelectorAll('button')){
+    b.classList.toggle('active',b.dataset.type===type);
+    b.setAttribute('aria-pressed',String(b.dataset.type===type));
+  }
+  $('photoBox').hidden=type!=='picture';
+  $('messageBox').hidden=type!=='message';
+  moving=false;refresh();
+}
+$('types').addEventListener('click',e=>{const next=e.target.dataset.type;if(next)changeType(next);});
+$('photo').addEventListener('change',async()=>{
+  const file=$('photo').files[0], ticket=++photoLoad;
+  photo=null;refresh();
+  if(!file){$('photoStatus').textContent='No photo selected.';return;}
+  $('photoStatus').textContent='Loading photo…';
+  const url=URL.createObjectURL(file);
+  try{
+    const img=new Image();img.src=url;await img.decode();
+    if(ticket!==photoLoad)return;
+    const canvas=document.createElement('canvas'), scale=Math.min(1,1024/Math.max(img.naturalWidth,img.naturalHeight));
+    canvas.width=Math.max(1,Math.round(img.naturalWidth*scale));canvas.height=Math.max(1,Math.round(img.naturalHeight*scale));
+    canvas.getContext('2d').drawImage(img,0,0,canvas.width,canvas.height);
+    photo=canvas;$('photoStatus').textContent='Photo ready. Stored only in this page.';
+  }catch(e){if(ticket===photoLoad)$('photoStatus').textContent='Photo failed to load. Try a JPG or PNG.';}
+  finally{URL.revokeObjectURL(url);refresh();}
+});
+$('message').addEventListener('input',refresh);
+function texture(canvas){
+  const t=new THREE.CanvasTexture(canvas);t.colorSpace=THREE.SRGBColorSpace;return t;
+}
+function messageCanvas(value){
+  const c=document.createElement('canvas');c.width=1024;c.height=640;
+  const x=c.getContext('2d');x.fillStyle='#f4e6c8';x.fillRect(0,0,1024,640);x.fillStyle='#243b37';
+  x.font='bold 76px sans-serif';x.textAlign='center';x.textBaseline='middle';
+  const wrap=()=>{
+    const lines=[];for(const para of value.split('\n')){
+      let line=''; for(const word of para.split(/\s+/)){
+        for(const char of word){
+          if(x.measureText(line+char).width>900&&line){lines.push(line);line='';}
+          line+=char;
+        }
+        if(line&&x.measureText(line+' ').width<=900)line+=' ';
+      }lines.push(line.trimEnd());
+    } return lines;
+  };
+  let lines=wrap(), size=76;
+  while(lines.length*size*1.25>530&&size>18){size-=4;x.font='bold '+size+'px sans-serif';lines=wrap();}
+  lines.forEach((l,i)=>x.fillText(l,512,320+(i-(lines.length-1)/2)*size*1.25,900));
+  return c;
+}
+function tvCanvas(){
+  const c=document.createElement('canvas');c.width=960;c.height=540;const x=c.getContext('2d');
+  const g=x.createLinearGradient(0,0,960,540);g.addColorStop(0,'#142c46');g.addColorStop(1,'#224a60');x.fillStyle=g;x.fillRect(0,0,960,540);
+  x.textAlign='center';x.fillStyle='#fff';x.font='bold 52px sans-serif';x.fillText('AR ROOM TV',480,268);
+  x.font='28px sans-serif';x.fillStyle='#b6dee0';x.fillText('Video coming in a later update',480,318);
+  return c;
+}
+function createObject(){
+  if(objects.size>=30){status('Room limit reached. Delete an object first.');return;}
+  let content,width,height;
+  if(type==='picture'){
+    if(!photo)return;content=photo;const a=photo.width/photo.height;
+    width=.65;height=width/a;if(height>.7){height=.7;width=height*a;}
+  }else if(type==='message'){
+    if(!$('message').value.trim())return;
+    content=messageCanvas($('message').value.trim());width=.7;height=.4375;
+  }else{content=tvCanvas();width=.8;height=.45;}
+  const group=new THREE.Group();
+  const frame=new THREE.Mesh(new THREE.BoxGeometry(width+.05,height+.05,.04),
+    new THREE.MeshBasicMaterial({color:type==='tv'?0x141414:0x4e4033}));
+  const face=new THREE.Mesh(new THREE.PlaneGeometry(width,height),new THREE.MeshBasicMaterial({map:texture(content),toneMapped:false}));
+  face.position.z=.021;group.add(frame,face);
+  const outline=new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeometry(width+.07,height+.07,.05)),new THREE.LineBasicMaterial({color:0x5ce5b4,depthTest:false}));
+  outline.visible=false;group.add(outline);group.userData.outline=outline;
+  group.userData.id=String(++serial);group.userData.label=labels[type]+' '+serial;
+  placeOnWall(group);scene.add(group);objects.set(group.userData.id,group);select(group);syncList();
+}
+function placeOnWall(group){
+  position.setFromMatrixPosition(target.matrix);
+  normal.setFromMatrixColumn(target.matrix,1).normalize();
+  if(normal.dot(new THREE.Vector3().subVectors(viewer,position))<0)normal.negate();
+  const right=new THREE.Vector3().crossVectors(up,normal).normalize();
+  const vertical=new THREE.Vector3().crossVectors(normal,right).normalize();
+  group.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(right,vertical,normal));
+  group.position.copy(position).addScaledVector(normal,.03*group.scale.x);
+}
+function select(group){
+  if(selected)selected.userData.outline.visible=false;
+  selected=group;moving=false;
+  if(selected)selected.userData.outline.visible=true;
+  $('objects').value=selected?.userData.id||'';refresh();
+}
+function syncList(){
+  $('objects').replaceChildren(new Option('No selection',''));
+  for(const [id,obj] of objects)$('objects').add(new Option(obj.userData.label,id));
+  $('objects').value=selected?.userData.id||'';refresh();
+}
+function dispose(group){
+  scene.remove(group);
+  group.traverse(o=>{o.geometry?.dispose();if(o.material){o.material.map?.dispose();o.material.dispose();}});
+}
+function placeOrMove(){
+  if(!session||!target.visible||!viewerValid)return;
+  if(moving&&selected){placeOnWall(selected);moving=false;refresh();return;}
+  createObject();
+}
+function pick(){
+  if(!viewerValid)return;
+  ray.set(viewer,direction);
+  scene.updateMatrixWorld(true);
+  const hits=ray.intersectObjects([...objects.values()],true).filter(h=>h.object.isMesh);
+  if(!hits.length){select(null);status('No object in the centre circle. Aim at an object or use the list.');return;}
+  let g=hits[0].object;while(g.parent&&!g.userData.id)g=g.parent;
+  if(g.userData.id)select(g);
+}
+$('place').onclick=placeOrMove;
+$('pick').onclick=pick;
+$('objects').onchange=()=>select(objects.get($('objects').value)||null);
+$('move').onclick=()=>{if(selected){moving=!moving;refresh();}};
+$('remove').onclick=()=>{if(!selected)return;const obj=selected;select(null);objects.delete(obj.userData.id);dispose(obj);syncList();};
+function resize(factor){
+  if(!selected)return;const old=selected.scale.x, next=THREE.MathUtils.clamp(old*factor,.35,2.5);
+  const front=new THREE.Vector3(0,0,1).applyQuaternion(selected.quaternion);
+  selected.position.addScaledVector(front,.03*(next-old));selected.scale.setScalar(next);refresh();
+}
+$('smaller').onclick=()=>resize(.85);
+$('larger').onclick=()=>resize(1.18);
+function refresh(){
+  const active=!!session, ready=active&&target.visible&&viewerValid;
+  const contentReady=type==='tv'||(type==='picture'?!!photo:!!$('message').value.trim());
+  $('cross').classList.toggle('ready',ready);
+  $('place').disabled=!ready||(!moving&&(!contentReady||objects.size>=30));
+  $('place').textContent=moving?'Place here':'Place '+labels[type];
+  $('pick').disabled=!active||!viewerValid||!objects.size;
+  $('move').disabled=!selected;$('move').textContent=moving?'Cancel':'Move';
+  $('remove').disabled=$('smaller').disabled=$('larger').disabled=!selected;
+  $('count').textContent=objects.size+' object'+(objects.size===1?'':'s');
+  if(!active)return;
+  status(trackingError||(moving?(ready?'Tap Place here to move '+selected.userData.label+'.':'Aim at a wall to move '+selected.userData.label+'.'):
+    !contentReady?'Choose your '+(type==='picture'?'photo.':'message.'):objects.size>=30?'Room limit reached. Delete an object first.':
+    ready?'Wall found. Place '+labels[type]+' or select an object.':'Point the centre circle at a textured wall.'));
+}
+const overlay=$('overlay');
+overlay.addEventListener('beforexrselect',e=>{if(e.target.closest('.panel'))e.preventDefault();});
+const controller=renderer.xr.getController(0);scene.add(controller);
+controller.addEventListener('select',placeOrMove);
+async function begin(){
+  $('start').disabled=true;$('support').textContent='';
+  let opened=null;
+  try{
+    opened=await navigator.xr.requestSession('immersive-ar',{requiredFeatures:['hit-test','dom-overlay'],domOverlay:{root:overlay}});
+    session=opened;opened.addEventListener('end',cleanup,{once:true});
+    await renderer.xr.setSession(opened);
+    $('intro').hidden=true;$('end').hidden=false;$('cross').hidden=false;$('sessionControls').hidden=false;
+    const space=await opened.requestReferenceSpace('viewer');
+    const source=await opened.requestHitTestSource({space});
+    if(session!==opened){source.cancel();return;}hitSource=source;refresh();
+  }catch(e){
+    if(opened){try{await opened.end();}catch{}if(session===opened)cleanup();}
+    $('support').textContent='AR did not start. Allow camera access, use Chrome on an ARCore-compatible Android phone, and try again.';
+    $('start').disabled=false;
   }
 }
-</script>
-</head>
-
-<body>
-
-<div id="intro">
-  <h1>AR Room</h1>
-  <p>Version 0.1</p>
-  <p>Point at a wall and tap to place your TV.</p>
-</div>
-
-<script type="module">
-
-import * as THREE from 'three';
-import { ARButton } from 'three/addons/webxr/ARButton.js';
-
-const scene = new THREE.Scene();
-
-const camera = new THREE.PerspectiveCamera(
-  70, innerWidth / innerHeight, 0.01, 50
-);
-
-const renderer = new THREE.WebGLRenderer({
-  alpha: true,
-  antialias: true
-});
-
-renderer.setSize(innerWidth, innerHeight);
-renderer.xr.enabled = true;
-
-document.body.appendChild(renderer.domElement);
-
-document.body.appendChild(
-  ARButton.createButton(renderer, {
-    requiredFeatures: ['hit-test']
-  })
-);
-
-const target = new THREE.Mesh(
-  new THREE.RingGeometry(0.035, 0.045, 32)
-    .rotateX(-Math.PI / 2),
-  new THREE.MeshBasicMaterial({
-    color: 0x00ff88,
-    side: THREE.DoubleSide
-  })
-);
-
-target.matrixAutoUpdate = false;
-target.visible = false;
-scene.add(target);
-
-const tv = new THREE.Group();
-
-const frame = new THREE.Mesh(
-  new THREE.BoxGeometry(0.85, 0.50, 0.04),
-  new THREE.MeshBasicMaterial({
-    color: 0x171717
-  })
-);
-
-tv.add(frame);
-
-const screen = new THREE.Mesh(
-  new THREE.PlaneGeometry(0.80, 0.45),
-  new THREE.MeshBasicMaterial({
-    color: 0x185fa5
-  })
-);
-
-screen.position.z = 0.021;
-tv.add(screen);
-tv.visible = false;
-scene.add(tv);
-
-const controller = renderer.xr.getController(0);
-scene.add(controller);
-
-const normal = new THREE.Vector3();
-const position = new THREE.Vector3();
-const viewer = new THREE.Vector3();
-const up = new THREE.Vector3(0, 1, 0);
-
-controller.addEventListener('select', () => {
-
-  if (!target.visible) return;
-
-  position.setFromMatrixPosition(target.matrix);
-  normal.setFromMatrixColumn(target.matrix, 1).normalize();
-
-  camera.getWorldPosition(viewer);
-
-  if (normal.dot(viewer.sub(position)) < 0) {
-    normal.negate();
-  }
-
-  const right = new THREE.Vector3()
-    .crossVectors(up, normal).normalize();
-
-  const vertical = new THREE.Vector3()
-    .crossVectors(normal, right).normalize();
-
-  tv.quaternion.setFromRotationMatrix(
-    new THREE.Matrix4().makeBasis(
-      right, vertical, normal
-    )
-  );
-
-  tv.position.copy(position)
-    .addScaledVector(normal, 0.025);
-
-  tv.visible = true;
-});
-
-let hitSource = null;
-let requested = false;
-
-renderer.xr.addEventListener('sessionstart', () => {
-  document.getElementById('intro').style.display = 'none';
-});
-
-renderer.xr.addEventListener('sessionend', () => {
-  hitSource = null;
-  requested = false;
-  target.visible = false;
-  tv.visible = false;
-  document.getElementById('intro').style.display = 'block';
-});
-
-renderer.setAnimationLoop((time, frame) => {
-
-  if (frame) {
-
-    const session = renderer.xr.getSession();
-    const reference = renderer.xr.getReferenceSpace();
-
-    if (!requested) {
-
-      requested = true;
-
-      session.requestReferenceSpace('viewer')
-        .then(space => session.requestHitTestSource({
-          space: space
-        }))
-        .then(source => {
-          hitSource = source;
-        })
-        .catch(console.error);
+function cleanup(){
+  hitSource?.cancel();hitSource=null;session=null;viewerValid=false;target.visible=false;trackingError='';
+  select(null);for(const obj of objects.values())dispose(obj);objects.clear();serial=0;syncList();
+  $('intro').hidden=false;$('end').hidden=true;$('cross').hidden=true;$('sessionControls').hidden=true;
+  $('start').disabled=false;$('support').textContent='AR session ended. Positions were cleared.';
+}
+$('start').onclick=begin;
+$('end').onclick=()=>session?.end();
+(async()=>{
+  try{
+    const ok=!!navigator.xr&&await navigator.xr.isSessionSupported('immersive-ar');
+    $('start').textContent=ok?'Start AR':'AR unavailable';
+    $('start').disabled=!ok;
+    if(!ok)$('support').textContent='Open this page in Chrome on your Android phone with Google Play Services for AR installed.';
+  }catch(e){$('start').textContent='AR unavailable';$('support').textContent='Could not check AR support.';}
+})();
+renderer.setAnimationLoop((time,frame)=>{
+  if(frame&&session){
+    const wasReady=target.visible, wasViewer=viewerValid;
+    const ref=renderer.xr.getReferenceSpace();
+    const pose=ref&&frame.getViewerPose(ref);viewerValid=!!pose;
+    if(pose){
+      const p=pose.transform.position,q=pose.transform.orientation;viewer.set(p.x,p.y,p.z);
+      rotation.set(q.x,q.y,q.z,q.w);direction.set(0,0,-1).applyQuaternion(rotation);
     }
-
-    target.visible = false;
-
-    if (hitSource) {
-
-      const hits = frame.getHitTestResults(hitSource);
-
-      for (const hit of hits) {
-
-        const pose = hit.getPose(reference);
-        if (!pose) continue;
-
-        target.matrix.fromArray(pose.transform.matrix);
-
-        normal.setFromMatrixColumn(target.matrix, 1)
-          .normalize();
-
-        if (Math.abs(normal.y) < 0.5) {
-          target.visible = true;
-          break;
-        }
+    target.visible=false;
+    if(hitSource&&ref&&viewerValid){
+      for(const hit of frame.getHitTestResults(hitSource)){
+        const hp=hit.getPose(ref);if(!hp)continue;
+        target.matrix.fromArray(hp.transform.matrix);target.matrixWorldNeedsUpdate=true;
+        normal.setFromMatrixColumn(target.matrix,1).normalize();
+        if(Math.abs(normal.y)<.5){target.visible=true;break;}
       }
     }
+    if(wasReady!==target.visible||wasViewer!==viewerValid)refresh();
   }
-
-  renderer.render(scene, camera);
+  renderer.render(scene,camera);
 });
-
-window.addEventListener('resize', () => {
-  camera.aspect = innerWidth / innerHeight;
-  camera.updateProjectionMatrix();
-  renderer.setSize(innerWidth, innerHeight);
-});
-
+window.addEventListener('resize',()=>{camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();renderer.setSize(innerWidth,innerHeight);});
 </script>
 </body>
 </html>
