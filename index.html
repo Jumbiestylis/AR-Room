@@ -4,13 +4,13 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#101820">
-<title>AR Room 0.2</title>
+<title>AR Room 0.2.1</title>
 <style>
 *{box-sizing:border-box} [hidden]{display:none!important}
 :root{color-scheme:dark;font-family:system-ui,sans-serif;background:#101820;color:#f2f6f8}
 body{margin:0;overflow:hidden}
 canvas{position:fixed;inset:0;display:block}
-#overlay{position:fixed;inset:0;pointer-events:none;z-index:2;display:flex;flex-direction:column;padding: max(14px,env(safe-area-inset-top)) 14px max(14px,env(safe-area-inset-bottom));gap:12px}
+#overlay{position:fixed;inset:0;pointer-events:auto;z-index:2;display:flex;flex-direction:column;padding: max(14px,env(safe-area-inset-top)) 14px max(14px,env(safe-area-inset-bottom));gap:12px}
 .panel{pointer-events:auto;background:#101820ed;border:1px solid #ffffff25;border-radius:18px;padding:14px;box-shadow:0 10px 30px #0005}
 #top{display:flex;align-items:center;justify-content:space-between;gap:10px}
 .brand{font-weight:800;letter-spacing:-.04em;font-size:22px}.version{font-size:12px;color:#a6bec9;margin-left:6px}
@@ -28,8 +28,9 @@ button{font-weight:650;cursor:pointer;touch-action:manipulation}button:disabled{
 #asset{display:grid;gap:6px}
 label{font-size:13px;color:#c2d3db}input[type=file]{max-width:100%;width:100%;font-size:13px}
 textarea{width:100%;resize:none;min-height:48px}
-#cross{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:26px;height:26px;border:2px solid #fff;border-radius:50%;box-shadow:0 0 0 2px #0008}
-#cross.ready{border-color:#5ce5b4}
+#cross{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);width:34px;height:34px;border:3px solid #fff;border-radius:50%;box-shadow:0 0 0 2px #000b;z-index:20;pointer-events:none}
+#cross.ready{border-color:#5ce5b4;background:#5ce5b433}
+#place:not(.wall-ready){background:#263b46;color:#fff;border-color:#ffffff30}
 #count{font-size:13px;color:#a8c9c0;text-align:right}
 .small{font-size:13px}
 #start{width:100%;margin-top:12px}
@@ -39,7 +40,7 @@ textarea{width:100%;resize:none;min-height:48px}
 </head>
 <body>
 <div id="overlay">
-  <div id="top" class="panel"><div class="brand">AR Room <span class="version">0.2</span></div><button id="end" hidden>Exit AR</button></div>
+  <div id="top" class="panel"><div class="brand">AR Room <span class="version">0.2.1</span></div><button id="end" hidden>Exit AR</button></div>
   <section id="intro" class="panel">
     <h1>Make the room yours.</h1>
     <p>Add TVs, photos and messages to your walls. Look around, select objects and rearrange them.</p>
@@ -80,12 +81,15 @@ import * as THREE from 'three';
 const $ = id => document.getElementById(id);
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(70,innerWidth/innerHeight,.01,50);
-const renderer = new THREE.WebGLRenderer({alpha:true,antialias:true});
-renderer.setPixelRatio(Math.min(devicePixelRatio,1.5));
-renderer.setSize(innerWidth,innerHeight);
-renderer.xr.enabled=true;
-renderer.xr.setReferenceSpaceType('local');
-document.body.prepend(renderer.domElement);
+let renderer;
+try {
+  renderer = new THREE.WebGLRenderer({alpha:true,antialias:true});
+  renderer.setPixelRatio(Math.min(devicePixelRatio,1.5));
+  renderer.setSize(innerWidth,innerHeight);
+  renderer.xr.enabled=true;
+  renderer.xr.setReferenceSpaceType('local');
+  document.body.prepend(renderer.domElement);
+} catch(e){renderer=null;}
 const target = new THREE.Mesh(new THREE.RingGeometry(.035,.045,32).rotateX(-Math.PI/2),
   new THREE.MeshBasicMaterial({color:0x5ce5b4,side:THREE.DoubleSide,depthTest:false}));
 target.matrixAutoUpdate=false;target.visible=false;scene.add(target);
@@ -94,6 +98,7 @@ const direction = new THREE.Vector3(), rotation = new THREE.Quaternion(), ray = 
 const objects = new Map();
 let session=null, hitSource=null, type='tv', selected=null, moving=false, serial=0;
 let photo=null, photoLoad=0, trackingError='', viewerValid=false;
+let pendingPlacement=0, lastInput=-Infinity;
 const labels={tv:'TV',picture:'Photo',message:'Message'};
 const status = s => {$('status').textContent=s;};
 function changeType(next){
@@ -104,7 +109,7 @@ function changeType(next){
   }
   $('photoBox').hidden=type!=='picture';
   $('messageBox').hidden=type!=='message';
-  moving=false;refresh();
+  moving=false;pendingPlacement=0;refresh();
 }
 $('types').addEventListener('click',e=>{const next=e.target.dataset.type;if(next)changeType(next);});
 $('photo').addEventListener('change',async()=>{
@@ -185,7 +190,7 @@ function placeOnWall(group){
 }
 function select(group){
   if(selected)selected.userData.outline.visible=false;
-  selected=group;moving=false;
+  selected=group;moving=false;pendingPlacement=0;
   if(selected)selected.userData.outline.visible=true;
   $('objects').value=selected?.userData.id||'';refresh();
 }
@@ -199,9 +204,33 @@ function dispose(group){
   group.traverse(o=>{o.geometry?.dispose();if(o.material){o.material.map?.dispose();o.material.dispose();}});
 }
 function placeOrMove(){
-  if(!session||!target.visible||!viewerValid)return;
-  if(moving&&selected){placeOnWall(selected);moving=false;refresh();return;}
-  createObject();
+  if(!session||!target.visible||!viewerValid)return false;
+  if(moving&&selected){placeOnWall(selected);moving=false;refresh();return true;}
+  const count=objects.size;createObject();return objects.size>count;
+}
+function requestPlacement(){
+  if(!session||$('place').disabled)return;
+  const now=performance.now();
+  // DOM pointerup, click and WebXR select may describe the same physical tap.
+  if(now-lastInput<400)return;
+  lastInput=now;
+  pendingPlacement=now+1500;
+  status('Placement requested. Hold the centre circle on the wall.');
+}
+function processPlacement(){
+  if(!pendingPlacement)return;
+  if(performance.now()>pendingPlacement){
+    pendingPlacement=0;
+    status('No vertical surface found. Move slowly, aim at a textured wall, and tap again.');
+    return;
+  }
+  if(!target.visible||!viewerValid)return;
+  pendingPlacement=0;
+  try{
+    const wasMoving=moving;
+    if(placeOrMove())status(wasMoving?'Object moved.':'Object placed. Aim at another wall to add more.');
+    else status('Choose a photo or message first, or delete an object if the room is full.');
+  }catch(e){console.error(e);status('Placement failed: '+(e.message||'unknown error'));}
 }
 function pick(){
   if(!viewerValid)return;
@@ -212,10 +241,11 @@ function pick(){
   let g=hits[0].object;while(g.parent&&!g.userData.id)g=g.parent;
   if(g.userData.id)select(g);
 }
-$('place').onclick=placeOrMove;
+$('place').addEventListener('pointerup',e=>{e.stopPropagation();requestPlacement();});
+$('place').addEventListener('click',e=>{e.stopPropagation();requestPlacement();});
 $('pick').onclick=pick;
 $('objects').onchange=()=>select(objects.get($('objects').value)||null);
-$('move').onclick=()=>{if(selected){moving=!moving;refresh();}};
+$('move').onclick=()=>{if(selected){moving=!moving;pendingPlacement=0;refresh();}};
 $('remove').onclick=()=>{if(!selected)return;const obj=selected;select(null);objects.delete(obj.userData.id);dispose(obj);syncList();};
 function resize(factor){
   if(!selected)return;const old=selected.scale.x, next=THREE.MathUtils.clamp(old*factor,.35,2.5);
@@ -228,27 +258,35 @@ function refresh(){
   const active=!!session, ready=active&&target.visible&&viewerValid;
   const contentReady=type==='tv'||(type==='picture'?!!photo:!!$('message').value.trim());
   $('cross').classList.toggle('ready',ready);
-  $('place').disabled=!ready||(!moving&&(!contentReady||objects.size>=30));
-  $('place').textContent=moving?'Place here':'Place '+labels[type];
+  $('place').disabled=!active||(!moving&&(!contentReady||objects.size>=30));
+  $('place').classList.toggle('wall-ready',ready);
+  $('place').textContent=ready?(moving?'Place here':'Place '+labels[type]):'Find wall';
   $('pick').disabled=!active||!viewerValid||!objects.size;
   $('move').disabled=!selected;$('move').textContent=moving?'Cancel':'Move';
   $('remove').disabled=$('smaller').disabled=$('larger').disabled=!selected;
   $('count').textContent=objects.size+' object'+(objects.size===1?'':'s');
-  if(!active)return;
+  if(!active||pendingPlacement)return;
   status(trackingError||(moving?(ready?'Tap Place here to move '+selected.userData.label+'.':'Aim at a wall to move '+selected.userData.label+'.'):
     !contentReady?'Choose your '+(type==='picture'?'photo.':'message.'):objects.size>=30?'Room limit reached. Delete an object first.':
     ready?'Wall found. Place '+labels[type]+' or select an object.':'Point the centre circle at a textured wall.'));
 }
 const overlay=$('overlay');
-overlay.addEventListener('beforexrselect',e=>{if(e.target.closest('.panel'))e.preventDefault();});
-const controller=renderer.xr.getController(0);scene.add(controller);
-controller.addEventListener('select',placeOrMove);
+overlay.addEventListener('beforexrselect',e=>{
+  if(e.target?.closest?.('.panel'))e.preventDefault();
+});
+function tapCamera(e){
+  if(!e.target?.closest?.('.panel'))requestPlacement();
+}
+overlay.addEventListener('pointerup',tapCamera);
+overlay.addEventListener('click',tapCamera);
+const controller=renderer?.xr.getController(0);
+if(controller){scene.add(controller);controller.addEventListener('select',requestPlacement);}
 async function begin(){
   $('start').disabled=true;$('support').textContent='';
   let opened=null;
   try{
     opened=await navigator.xr.requestSession('immersive-ar',{requiredFeatures:['hit-test','dom-overlay'],domOverlay:{root:overlay}});
-    session=opened;opened.addEventListener('end',cleanup,{once:true});
+    session=opened;pendingPlacement=0;lastInput=-Infinity;opened.addEventListener('end',cleanup,{once:true});
     await renderer.xr.setSession(opened);
     $('intro').hidden=true;$('end').hidden=false;$('cross').hidden=false;$('sessionControls').hidden=false;
     const space=await opened.requestReferenceSpace('viewer');
@@ -261,7 +299,7 @@ async function begin(){
   }
 }
 function cleanup(){
-  hitSource?.cancel();hitSource=null;session=null;viewerValid=false;target.visible=false;trackingError='';
+  hitSource?.cancel();hitSource=null;session=null;viewerValid=false;target.visible=false;trackingError='';pendingPlacement=0;lastInput=-Infinity;
   select(null);for(const obj of objects.values())dispose(obj);objects.clear();serial=0;syncList();
   $('intro').hidden=false;$('end').hidden=true;$('cross').hidden=true;$('sessionControls').hidden=true;
   $('start').disabled=false;$('support').textContent='AR session ended. Positions were cleared.';
@@ -270,13 +308,14 @@ $('start').onclick=begin;
 $('end').onclick=()=>session?.end();
 (async()=>{
   try{
+    if(!renderer){$('start').textContent='AR unavailable';$('support').textContent='WebGL is unavailable here. Open the app in Chrome on your ARCore-compatible Android phone.';return;}
     const ok=!!navigator.xr&&await navigator.xr.isSessionSupported('immersive-ar');
     $('start').textContent=ok?'Start AR':'AR unavailable';
     $('start').disabled=!ok;
     if(!ok)$('support').textContent='Open this page in Chrome on your Android phone with Google Play Services for AR installed.';
   }catch(e){$('start').textContent='AR unavailable';$('support').textContent='Could not check AR support.';}
 })();
-renderer.setAnimationLoop((time,frame)=>{
+renderer?.setAnimationLoop((time,frame)=>{
   if(frame&&session){
     const wasReady=target.visible, wasViewer=viewerValid;
     const ref=renderer.xr.getReferenceSpace();
@@ -295,10 +334,11 @@ renderer.setAnimationLoop((time,frame)=>{
       }
     }
     if(wasReady!==target.visible||wasViewer!==viewerValid)refresh();
+    processPlacement();
   }
   renderer.render(scene,camera);
 });
-window.addEventListener('resize',()=>{camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();renderer.setSize(innerWidth,innerHeight);});
+window.addEventListener('resize',()=>{camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();renderer?.setSize(innerWidth,innerHeight);});
 </script>
 </body>
 </html>
