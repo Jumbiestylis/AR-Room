@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#101820">
-<title>AR Room 0.2.1</title>
+<title>AR Room 0.2.2</title>
 <style>
 *{box-sizing:border-box} [hidden]{display:none!important}
 :root{color-scheme:dark;font-family:system-ui,sans-serif;background:#101820;color:#f2f6f8}
@@ -24,7 +24,14 @@ button{font-weight:650;cursor:pointer;touch-action:manipulation}button:disabled{
 .danger{color:#ffb8b8}
 .row{display:flex;gap:8px;align-items:center}.row>*{flex:1;min-width:0}
 #status{font-size:14px;line-height:1.35;color:#eaf7f3;margin:0}
-#controls{margin-top:auto;display:grid;gap:8px;max-width:560px;width:100%;align-self:center}
+#controls{margin-top:auto;display:grid;gap:8px;max-width:560px;width:100%;align-self:center;max-height:54dvh;overflow-y:auto;overscroll-behavior:contain}
+#topActions{display:flex;align-items:center;gap:6px}
+#topActions button{padding:8px 10px;font-size:13px;white-space:nowrap}
+#showControls{position:fixed;top:max(12px,env(safe-area-inset-top));right:12px;z-index:30;padding:8px 12px;background:#101820c9;box-shadow:0 2px 12px #0005;font-size:13px;border-radius:999px;min-height:44px}
+#manualSettings{margin-top:8px}
+#manualDistance{width:100%;padding:0;min-height:32px;accent-color:#5ce5b4}
+#placementModes button{font-size:14px;padding:9px}
+#manualHint{margin:2px 0;font-size:12px}
 #asset{display:grid;gap:6px}
 label{font-size:13px;color:#c2d3db}input[type=file]{max-width:100%;width:100%;font-size:13px}
 textarea{width:100%;resize:none;min-height:48px}
@@ -40,7 +47,8 @@ textarea{width:100%;resize:none;min-height:48px}
 </head>
 <body>
 <div id="overlay">
-  <div id="top" class="panel"><div class="brand">AR Room <span class="version">0.2.1</span></div><button id="end" hidden>Exit AR</button></div>
+  <div id="top" class="panel"><div class="brand">AR Room <span class="version">0.2.2</span></div><div id="topActions"><button id="hideControls" type="button" hidden>Hide controls</button><button id="end" hidden>Exit AR</button></div></div>
+  <button id="showControls" type="button" hidden>Show controls</button>
   <section id="intro" class="panel">
     <h1>Make the room yours.</h1>
     <p>Add TVs, photos and messages to your walls. Look around, select objects and rearrange them.</p>
@@ -60,6 +68,15 @@ textarea{width:100%;resize:none;min-height:48px}
       <div id="messageBox" hidden><label for="message">Your wall message</label><textarea id="message" rows="2" maxlength="240" placeholder="Write something…">A little reminder.</textarea></div>
     </div>
     <div id="sessionControls" hidden>
+      <div class="row" id="placementModes" role="group" aria-label="Placement mode">
+        <button id="surfaceMode" type="button" class="active" aria-pressed="true">Surface</button>
+        <button id="manualMode" type="button" aria-pressed="false">Manual</button>
+      </div>
+      <div id="manualSettings" hidden>
+        <div class="row"><label for="manualDistance">Estimated wall distance</label><output id="distanceValue" for="manualDistance">2.0 m</output></div>
+        <input type="range" id="manualDistance" min="0.5" max="5" step="0.25" value="2">
+        <p id="manualHint">Aim straight at the wall. Adjust the distance to match it. This uses room tracking, not wall detection.</p>
+      </div>
       <p id="status" role="status"></p>
       <div class="row" style="margin:8px 0">
         <button id="place" class="primary" disabled>Place TV</button><button id="pick" disabled>Select</button>
@@ -99,8 +116,35 @@ const objects = new Map();
 let session=null, hitSource=null, type='tv', selected=null, moving=false, serial=0;
 let photo=null, photoLoad=0, trackingError='', viewerValid=false;
 let pendingPlacement=0, lastInput=-Infinity;
+let placementMode='surface', manualDistance=2, surfaceReady=false, controlsHidden=false;
 const labels={tv:'TV',picture:'Photo',message:'Message'};
 const status = s => {$('status').textContent=s;};
+function manualReady(){return viewerValid&&Math.hypot(direction.x,direction.z)>.18;}
+function placementReady(){return !!session&&viewerValid&&(placementMode==='manual'?manualReady():surfaceReady);}
+function setPlacementMode(next){
+  placementMode=next;pendingPlacement=0;
+  for(const id of ['surfaceMode','manualMode']){
+    const isActive=id===next+'Mode';$(id).classList.toggle('active',isActive);$(id).setAttribute('aria-pressed',String(isActive));
+  }
+  $('manualSettings').hidden=next!=='manual';
+  target.visible=surfaceReady&&next==='surface'&&!controlsHidden;refresh();
+}
+$('surfaceMode').onclick=()=>setPlacementMode('surface');
+$('manualMode').onclick=()=>setPlacementMode('manual');
+$('manualDistance').oninput=()=>{manualDistance=Number($('manualDistance').value);$('distanceValue').textContent=manualDistance.toFixed(2).replace(/0$/,'')+' m';pendingPlacement=0;refresh();};
+function setControlsHidden(hide){
+  controlsHidden=!!session&&hide;pendingPlacement=0;
+  if(controlsHidden)moving=false;
+  $('top').hidden=controlsHidden;$('controls').hidden=controlsHidden;
+  $('showControls').hidden=!controlsHidden;
+  $('cross').hidden=!session||controlsHidden;
+  target.visible=!!session&&surfaceReady&&placementMode==='surface'&&!controlsHidden;
+  if(selected)selected.userData.outline.visible=!controlsHidden;
+  refresh();
+}
+$('hideControls').onclick=()=>setControlsHidden(true);
+$('showControls').addEventListener('pointerup',e=>e.stopPropagation());
+$('showControls').onclick=e=>{e.stopPropagation();lastInput=performance.now();setControlsHidden(false);};
 function changeType(next){
   type=next;
   for(const b of $('types').querySelectorAll('button')){
@@ -180,9 +224,14 @@ function createObject(){
   placeOnWall(group);scene.add(group);objects.set(group.userData.id,group);select(group);syncList();
 }
 function placeOnWall(group){
-  position.setFromMatrixPosition(target.matrix);
-  normal.setFromMatrixColumn(target.matrix,1).normalize();
-  if(normal.dot(new THREE.Vector3().subVectors(viewer,position))<0)normal.negate();
+  if(placementMode==='manual'){
+    position.copy(viewer).addScaledVector(direction,manualDistance);
+    normal.set(-direction.x,0,-direction.z).normalize();
+  }else{
+    position.setFromMatrixPosition(target.matrix);
+    normal.setFromMatrixColumn(target.matrix,1).normalize();
+    if(normal.dot(new THREE.Vector3().subVectors(viewer,position))<0)normal.negate();
+  }
   const right=new THREE.Vector3().crossVectors(up,normal).normalize();
   const vertical=new THREE.Vector3().crossVectors(normal,right).normalize();
   group.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(right,vertical,normal));
@@ -191,7 +240,7 @@ function placeOnWall(group){
 function select(group){
   if(selected)selected.userData.outline.visible=false;
   selected=group;moving=false;pendingPlacement=0;
-  if(selected)selected.userData.outline.visible=true;
+  if(selected)selected.userData.outline.visible=!controlsHidden;
   $('objects').value=selected?.userData.id||'';refresh();
 }
 function syncList(){
@@ -204,31 +253,31 @@ function dispose(group){
   group.traverse(o=>{o.geometry?.dispose();if(o.material){o.material.map?.dispose();o.material.dispose();}});
 }
 function placeOrMove(){
-  if(!session||!target.visible||!viewerValid)return false;
+  if(controlsHidden||!placementReady())return false;
   if(moving&&selected){placeOnWall(selected);moving=false;refresh();return true;}
   const count=objects.size;createObject();return objects.size>count;
 }
 function requestPlacement(){
-  if(!session||$('place').disabled)return;
+  if(!session||controlsHidden||$('place').disabled)return;
   const now=performance.now();
   // DOM pointerup, click and WebXR select may describe the same physical tap.
   if(now-lastInput<400)return;
   lastInput=now;
   pendingPlacement=now+1500;
-  status('Placement requested. Hold the centre circle on the wall.');
+  status(placementMode==='manual'?'Placement requested. Hold the phone steady.':'Placement requested. Hold the centre circle on the wall.');
 }
 function processPlacement(){
   if(!pendingPlacement)return;
   if(performance.now()>pendingPlacement){
     pendingPlacement=0;
-    status('No vertical surface found. Move slowly, aim at a textured wall, and tap again.');
+    status(placementMode==='manual'?'Tracking unavailable. Aim straight ahead and move slowly.':'No vertical surface found. Try a corner, doorframe or Manual mode.');
     return;
   }
-  if(!target.visible||!viewerValid)return;
+  if(!placementReady())return;
   pendingPlacement=0;
   try{
     const wasMoving=moving;
-    if(placeOrMove())status(wasMoving?'Object moved.':'Object placed. Aim at another wall to add more.');
+    if(placeOrMove())status(wasMoving?'Object moved.':placementMode==='manual'?'Object placed at estimated distance.':'Object placed. Aim at another wall to add more.');
     else status('Choose a photo or message first, or delete an object if the room is full.');
   }catch(e){console.error(e);status('Placement failed: '+(e.message||'unknown error'));}
 }
@@ -255,12 +304,12 @@ function resize(factor){
 $('smaller').onclick=()=>resize(.85);
 $('larger').onclick=()=>resize(1.18);
 function refresh(){
-  const active=!!session, ready=active&&target.visible&&viewerValid;
+  const active=!!session, ready=placementReady();
   const contentReady=type==='tv'||(type==='picture'?!!photo:!!$('message').value.trim());
   $('cross').classList.toggle('ready',ready);
   $('place').disabled=!active||(!moving&&(!contentReady||objects.size>=30));
   $('place').classList.toggle('wall-ready',ready);
-  $('place').textContent=ready?(moving?'Place here':'Place '+labels[type]):'Find wall';
+  $('place').textContent=ready?(moving?'Place here':'Place '+labels[type]):placementMode==='manual'?'Aim ahead':'Find wall';
   $('pick').disabled=!active||!viewerValid||!objects.size;
   $('move').disabled=!selected;$('move').textContent=moving?'Cancel':'Move';
   $('remove').disabled=$('smaller').disabled=$('larger').disabled=!selected;
@@ -268,14 +317,15 @@ function refresh(){
   if(!active||pendingPlacement)return;
   status(trackingError||(moving?(ready?'Tap Place here to move '+selected.userData.label+'.':'Aim at a wall to move '+selected.userData.label+'.'):
     !contentReady?'Choose your '+(type==='picture'?'photo.':'message.'):objects.size>=30?'Room limit reached. Delete an object first.':
-    ready?'Wall found. Place '+labels[type]+' or select an object.':'Point the centre circle at a textured wall.'));
+    placementMode==='manual'?(ready?'Manual placement at '+manualDistance+' m. Tap to place.':'Aim straight ahead to restore tracking.'):
+    ready?'Wall found. Place '+labels[type]+' or select an object.':'Point at a textured wall or switch to Manual.'));
 }
 const overlay=$('overlay');
 overlay.addEventListener('beforexrselect',e=>{
-  if(e.target?.closest?.('.panel'))e.preventDefault();
+  if(controlsHidden||e.target?.closest?.('.panel,#showControls'))e.preventDefault();
 });
 function tapCamera(e){
-  if(!e.target?.closest?.('.panel'))requestPlacement();
+  if(!controlsHidden&&!e.target?.closest?.('.panel,#showControls'))requestPlacement();
 }
 overlay.addEventListener('pointerup',tapCamera);
 overlay.addEventListener('click',tapCamera);
@@ -286,9 +336,9 @@ async function begin(){
   let opened=null;
   try{
     opened=await navigator.xr.requestSession('immersive-ar',{requiredFeatures:['hit-test','dom-overlay'],domOverlay:{root:overlay}});
-    session=opened;pendingPlacement=0;lastInput=-Infinity;opened.addEventListener('end',cleanup,{once:true});
+    session=opened;pendingPlacement=0;lastInput=-Infinity;surfaceReady=false;opened.addEventListener('end',cleanup,{once:true});
     await renderer.xr.setSession(opened);
-    $('intro').hidden=true;$('end').hidden=false;$('cross').hidden=false;$('sessionControls').hidden=false;
+    $('intro').hidden=true;$('end').hidden=false;$('hideControls').hidden=false;$('sessionControls').hidden=false;setPlacementMode('surface');setControlsHidden(false);
     const space=await opened.requestReferenceSpace('viewer');
     const source=await opened.requestHitTestSource({space});
     if(session!==opened){source.cancel();return;}hitSource=source;refresh();
@@ -299,9 +349,9 @@ async function begin(){
   }
 }
 function cleanup(){
-  hitSource?.cancel();hitSource=null;session=null;viewerValid=false;target.visible=false;trackingError='';pendingPlacement=0;lastInput=-Infinity;
+  hitSource?.cancel();hitSource=null;session=null;viewerValid=false;surfaceReady=false;target.visible=false;trackingError='';pendingPlacement=0;lastInput=-Infinity;
   select(null);for(const obj of objects.values())dispose(obj);objects.clear();serial=0;syncList();
-  $('intro').hidden=false;$('end').hidden=true;$('cross').hidden=true;$('sessionControls').hidden=true;
+  $('intro').hidden=false;$('end').hidden=true;$('hideControls').hidden=true;$('sessionControls').hidden=true;setControlsHidden(false);
   $('start').disabled=false;$('support').textContent='AR session ended. Positions were cleared.';
 }
 $('start').onclick=begin;
@@ -317,23 +367,24 @@ $('end').onclick=()=>session?.end();
 })();
 renderer?.setAnimationLoop((time,frame)=>{
   if(frame&&session){
-    const wasReady=target.visible, wasViewer=viewerValid;
+    const wasReady=placementReady(), wasViewer=viewerValid;
     const ref=renderer.xr.getReferenceSpace();
     const pose=ref&&frame.getViewerPose(ref);viewerValid=!!pose;
     if(pose){
       const p=pose.transform.position,q=pose.transform.orientation;viewer.set(p.x,p.y,p.z);
       rotation.set(q.x,q.y,q.z,q.w);direction.set(0,0,-1).applyQuaternion(rotation);
     }
-    target.visible=false;
+    surfaceReady=false;
     if(hitSource&&ref&&viewerValid){
       for(const hit of frame.getHitTestResults(hitSource)){
         const hp=hit.getPose(ref);if(!hp)continue;
         target.matrix.fromArray(hp.transform.matrix);target.matrixWorldNeedsUpdate=true;
         normal.setFromMatrixColumn(target.matrix,1).normalize();
-        if(Math.abs(normal.y)<.5){target.visible=true;break;}
+        if(Math.abs(normal.y)<.5){surfaceReady=true;break;}
       }
     }
-    if(wasReady!==target.visible||wasViewer!==viewerValid)refresh();
+    target.visible=surfaceReady&&placementMode==='surface'&&!controlsHidden;
+    if(wasReady!==placementReady()||wasViewer!==viewerValid)refresh();
     processPlacement();
   }
   renderer.render(scene,camera);
