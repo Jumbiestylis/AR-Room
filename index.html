@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#101820">
-<title>AR Room 0.3.0</title>
+<title>AR Room 0.3.1</title>
 <style>
 *{box-sizing:border-box} [hidden]{display:none!important}
 :root{color-scheme:dark;font-family:system-ui,sans-serif;background:#101820;color:#f2f6f8}
@@ -52,13 +52,16 @@ textarea{width:100%;resize:none;min-height:48px}
 #objectDepth{width:100%;accent-color:#5ce5b4;padding:0}
 #placementModes{display:grid;grid-template-columns:repeat(2,1fr)}
 #types{flex-wrap:wrap}#types button{flex:1 1 20%}
+#trackingBadge{position:relative;align-self:flex-start;z-index:2;pointer-events:none;padding:8px 10px;border-radius:10px;background:#101820ed;color:#b8ffe4;font-size:13px;max-width:calc(100% - 4px)}
+#trackingBadge.warning{color:#ffe4a4;border:1px solid #ffca7055}
+#trackingBadge.compact{position:fixed;top:max(64px,calc(env(safe-area-inset-top) + 52px));left:12px;right:12px}
 </style>
 <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js"}}</script>
 </head>
 <body>
 <div id="overlay">
   <div id="cameraTouch" aria-label="AR touch area"></div>
-  <div id="top" class="panel"><div class="brand">AR Room <span class="version">0.3.0</span></div><div id="topActions"><button id="hideControls" type="button" hidden>Hide controls</button><button id="end" hidden>Exit AR</button></div></div>
+  <div id="top" class="panel"><div class="brand">AR Room <span class="version">0.3.1</span></div><div id="topActions"><button id="hideControls" type="button" hidden>Hide controls</button><button id="end" hidden>Exit AR</button></div></div>
   <button id="showControls" type="button" hidden>Show controls</button>
   <section id="intro" class="panel">
     <h1>Make the room yours.</h1>
@@ -68,6 +71,7 @@ textarea{width:100%;resize:none;min-height:48px}
     <p id="support" class="small" role="status"></p>
   </section>
   <div id="cross" hidden></div>
+  <div id="trackingBadge" role="status" aria-live="polite" hidden></div>
   <section id="controls" class="panel">
     <div class="row" id="types">
       <button type="button" data-type="tv" class="active" aria-pressed="true">TV</button>
@@ -152,6 +156,108 @@ let placementMode='surface', manualDistance=2, surfaceReady=false, controlsHidde
 const labels={tv:'TV',picture:'Photo',message:'Message',cube:'3D cube'};
 let editEnabled=true, viewProjectionInverse=null, viewWorld=null, gesture=null;
 const pointers=new Map(), cameraTouch=$('cameraTouch');
+let trackedRef=null, reliableSince=null, anchorMode='checking', resetUncertain=false;
+const RECOVERY_MS=450;
+function anchorState(group){
+  return group.userData.spatial ||= {anchor:null, pending:false, revision:0, retryAt:0, failed:false};
+}
+function releaseAnchor(group){
+  const s=anchorState(group);s.revision++;s.pending=false;
+  if(s.anchor){try{s.anchor.delete();}catch{}s.anchor=null;}
+}
+function markSpatialEdit(group){
+  if(!group)return;
+  releaseAnchor(group);
+  const s=anchorState(group);s.failed=false;s.retryAt=performance.now()+180;
+}
+function applyPose(group, transform){
+  const p=transform.position,q=transform.orientation;
+  const previous=group.quaternion.clone();
+  group.position.set(p.x,p.y,p.z);group.quaternion.set(q.x,q.y,q.z,q.w);
+  const delta=group.quaternion.clone().multiply(previous.invert());
+  group.userData.planeNormal?.applyQuaternion(delta).normalize();
+}
+function handleReferenceReset(event){
+  const transform=event.transform;
+  if(transform){
+    const m=new THREE.Matrix4().fromArray(transform.inverse.matrix);
+    const q=new THREE.Quaternion().setFromRotationMatrix(m);
+    for(const group of objects.values()){
+      group.position.applyMatrix4(m);group.quaternion.premultiply(q);
+      group.userData.planeNormal?.applyQuaternion(q).normalize();
+      const s=anchorState(group);if(s.pending){s.revision++;s.pending=false;}
+    }
+  }else{
+    resetUncertain=true;
+    for(const group of objects.values()){
+      const s=anchorState(group);if(s.pending){s.revision++;s.pending=false;}
+    }
+  }
+  reliableSince=null;viewerValid=false;pendingPlacement=0;surfaceReady=false;clearGesture();
+  for(const group of objects.values())group.visible=false;
+  trackingError='Room tracking reset. Move slowly towards a textured area.';
+  updateTrackingBadge();refresh();
+}
+function bindTrackingSpace(ref){
+  if(trackedRef===ref)return;
+  trackedRef?.removeEventListener('reset',handleReferenceReset);
+  if(trackedRef)handleReferenceReset({transform:null});
+  trackedRef=ref;trackedRef?.addEventListener('reset',handleReferenceReset);
+}
+function updateTrackingBadge(){
+  const badge=$('trackingBadge');badge.hidden=!session;
+  badge.classList.toggle('compact',controlsHidden);
+  let anchored=0, missing=0, pending=0, failed=0;
+  for(const g of objects.values()){
+    const s=anchorState(g);if(s.anchor){anchored++;if(!g.visible)missing++;}
+    else if(s.pending)pending++;else if(s.failed)failed++;
+  }
+  let msg='',warning=false;
+  if(!viewerValid){msg='Tracking paused · move slowly towards a doorframe or textured area';warning=true;}
+  else if(resetUncertain&&anchored<objects.size){msg='Room origin changed · unanchored objects may need repositioning';warning=true;}
+  else if(missing){msg='Recovering '+missing+' spatial anchor'+(missing===1?'':'s')+' · look around slowly';warning=true;}
+  else if(anchorMode==='unsupported'){msg='Basic room tracking · spatial anchors unavailable';warning=true;}
+  else if(failed){msg=anchored+' anchored · '+failed+' using basic tracking';warning=true;}
+  else msg=anchored+' / '+objects.size+' spatially anchored'+(pending?' · acquiring…':'')+(anchorMode==='checking'?' · checking support':'');
+  // Hidden controls retain only warnings, keeping ordinary viewing unobstructed.
+  badge.hidden=!session||(controlsHidden&&!warning);
+  badge.classList.toggle('warning',warning);
+  if(badge.textContent!==msg)badge.textContent=msg;
+}
+function updateSpatialAnchors(frame,ref,time){
+  for(const group of objects.values()){
+    const s=anchorState(group);
+    if(!viewerValid){group.visible=false;continue;}
+    group.visible=true;
+    if(s.anchor){
+      try{
+        const pose=frame.getPose(s.anchor.anchorSpace,ref);
+        if(pose&&!pose.emulatedPosition)applyPose(group,pose.transform);
+        else group.visible=false;
+      }catch{group.visible=false;}
+      continue;
+    }
+    if(anchorMode==='unsupported'||s.pending||s.failed||gesture?.group===group||time<s.retryAt)continue;
+    if(typeof frame.createAnchor!=='function'||typeof XRRigidTransform!=='function'){
+      anchorMode='unsupported';continue;
+    }
+    const p=group.position,q=group.quaternion,rev=s.revision,active=session;
+    const transform=new XRRigidTransform({x:p.x,y:p.y,z:p.z},{x:q.x,y:q.y,z:q.z,w:q.w});
+    s.pending=true;
+    const failure=e=>{
+      if(session!==active||s.revision!==rev||!objects.has(group.userData.id))return;
+      s.pending=false;s.failed=true;
+      if(e?.name==='NotSupportedError'||e?.name==='SecurityError')anchorMode='unsupported';
+    };
+    try{
+      frame.createAnchor(transform,ref).then(anchor=>{
+        if(session!==active||s.revision!==rev||objects.get(group.userData.id)!==group){try{anchor.delete();}catch{}return;}
+        s.pending=false;s.anchor=anchor;anchorMode='supported';
+      },failure);
+    }catch(e){failure(e);}
+  }
+  updateTrackingBadge();
+}
 const videoStatus=s=>{$('videoStatus').textContent=s;};
 function manualMode(){return placementMode==='manual'||placementMode==='free';}
 function clearGesture(){pointers.clear();gesture=null;}
@@ -181,7 +287,7 @@ function setControlsHidden(hide){
   $('cross').hidden=!session||controlsHidden;
   target.visible=!!session&&surfaceReady&&!manualMode()&&!controlsHidden;
   if(selected)selected.userData.outline.visible=!controlsHidden&&editEnabled;
-  refresh();
+  updateTrackingBadge();refresh();
 }
 $('hideControls').onclick=()=>setControlsHidden(true);
 $('showControls').addEventListener('pointerup',e=>e.stopPropagation());
@@ -353,12 +459,12 @@ function syncList(){
   $('objects').value=selected?.userData.id||'';refresh();
 }
 function dispose(group){
-  detachVideo(group);scene.remove(group);
+  releaseAnchor(group);detachVideo(group);scene.remove(group);
   group.traverse(o=>{o.geometry?.dispose();if(o.material){o.material.map?.dispose();o.material.dispose();}});
 }
 function placeOrMove(){
   if(controlsHidden||!editEnabled||!placementReady())return false;
-  if(moving&&selected){placeObject(selected);moving=false;refresh();return true;}
+  if(moving&&selected){markSpatialEdit(selected);placeObject(selected);moving=false;refresh();return true;}
   const count=objects.size;createObject();return objects.size>count;
 }
 function requestPlacement(){
@@ -389,7 +495,7 @@ function pick(){
   if(!viewerValid)return;
   ray.set(viewer,direction);
   scene.updateMatrixWorld(true);
-  const hits=ray.intersectObjects([...objects.values()],true).filter(h=>h.object.isMesh);
+  const hits=ray.intersectObjects([...objects.values()].filter(g=>g.visible),true).filter(h=>h.object.isMesh);
   if(!hits.length){select(null);status('No object in the centre circle. Aim at an object or use the list.');return;}
   let g=hits[0].object;while(g.parent&&!g.userData.id)g=g.parent;
   if(g.userData.id)select(g);
@@ -406,15 +512,15 @@ function resizeTo(group,next){
   else if(group.userData.mode!=='free')group.position.addScaledVector(group.userData.planeNormal,group.userData.surfaceOffset*(next-old));
   group.scale.setScalar(next);
 }
-function resize(factor){if(selected&&editEnabled){resizeTo(selected,selected.scale.x*factor);refresh();}}
+function resize(factor){if(selected&&editEnabled&&viewerValid){markSpatialEdit(selected);resizeTo(selected,selected.scale.x*factor);refresh();}}
 $('smaller').onclick=()=>resize(.85);
 $('larger').onclick=()=>resize(1.18);
 function rotateObject(group,angle){
   if(group.userData.mode==='floor')group.rotateOnWorldAxis(up,angle);
   else group.rotateZ(angle);
 }
-$('rotateLeft').onclick=()=>{if(selected&&editEnabled)rotateObject(selected,-Math.PI/12);};
-$('rotateRight').onclick=()=>{if(selected&&editEnabled)rotateObject(selected,Math.PI/12);};
+$('rotateLeft').onclick=()=>{if(selected&&editEnabled&&viewerValid){markSpatialEdit(selected);rotateObject(selected,-Math.PI/12);}};
+$('rotateRight').onclick=()=>{if(selected&&editEnabled&&viewerValid){markSpatialEdit(selected);rotateObject(selected,Math.PI/12);}};
 $('editToggle').onclick=()=>{
   editEnabled=!editEnabled;moving=false;pendingPlacement=0;clearGesture();
   if(selected)selected.userData.outline.visible=editEnabled&&!controlsHidden;
@@ -422,6 +528,7 @@ $('editToggle').onclick=()=>{
 };
 $('objectDepth').oninput=()=>{
   if(!selected||selected.userData.mode!=='free'||!viewerValid||!editEnabled)return;
+  markSpatialEdit(selected);
   const d=selected.position.clone().sub(viewer).normalize();
   selected.position.copy(viewer).addScaledVector(d,Number($('objectDepth').value));
   $('objectDepthValue').textContent=Number($('objectDepth').value).toFixed(2)+' m';
@@ -437,7 +544,7 @@ function screenRay(x,y){
 function objectAt(x,y){
   const r=screenRay(x,y);if(!r)return null;
   ray.ray.copy(r);scene.updateMatrixWorld(true);
-  const hits=ray.intersectObjects([...objects.values()],true).filter(h=>h.object.isMesh);
+  const hits=ray.intersectObjects([...objects.values()].filter(g=>g.visible),true).filter(h=>h.object.isMesh);
   if(!hits.length)return null;
   let g=hits[0].object;while(g.parent&&!g.userData.id)g=g.parent;
   return g.userData.id?g:null;
@@ -454,7 +561,7 @@ function resetGesture(){
   if(pts.length===2){gesture.span=Math.max(5,Math.hypot(pts[1].x-pts[0].x,pts[1].y-pts[0].y));gesture.angle=Math.atan2(pts[1].y-pts[0].y,pts[1].x-pts[0].x);}
 }
 cameraTouch.addEventListener('pointerdown',e=>{
-  if(!session||controlsHidden||!editEnabled||pointers.size>=2)return;
+  if(!session||!viewerValid||controlsHidden||!editEnabled||pointers.size>=2)return;
   e.preventDefault();pendingPlacement=0;
   const p={x:e.clientX,y:e.clientY,startX:e.clientX,startY:e.clientY};pointers.set(e.pointerId,p);
   try{cameraTouch.setPointerCapture(e.pointerId);}catch{}
@@ -464,7 +571,8 @@ cameraTouch.addEventListener('pointerdown',e=>{
 cameraTouch.addEventListener('pointermove',e=>{
   const p=pointers.get(e.pointerId);if(!p||!gesture)return;
   p.x=e.clientX;p.y=e.clientY;if(Math.hypot(p.x-p.startX,p.y-p.startY)>5)gesture.changed=true;
-  const g=gesture.group;if(!g||!gesture.changed)return;
+  const g=gesture.group;if(!g||!gesture.changed||!viewerValid)return;
+  markSpatialEdit(g);
   const pts=[...pointers.values()],x=pts.reduce((n,p)=>n+p.x,0)/pts.length,y=pts.reduce((n,p)=>n+p.y,0)/pts.length;
   const hit=gesture.offset&&screenRay(x,y)?.intersectPlane(gesture.plane,new THREE.Vector3());
   if(hit){const next=hit.add(gesture.offset);if(next.distanceTo(viewer)<20)g.position.copy(next);}
@@ -494,7 +602,7 @@ function refresh(){
   const active=!!session, ready=placementReady();
   const contentReady=type==='tv'||type==='cube'||(type==='picture'?!!photo:!!$('message').value.trim());
   $('cross').classList.toggle('ready',ready);
-  $('place').disabled=!active||!editEnabled||(!moving&&(!contentReady||objects.size>=30));
+  $('place').disabled=!active||!viewerValid||!editEnabled||(!moving&&(!contentReady||objects.size>=30));
   $('place').classList.toggle('wall-ready',ready);
   $('place').textContent=ready?(moving?'Place here':'Place '+labels[type]):manualMode()?'Aim ahead':placementMode==='floor'?'Find floor':'Find wall';
   $('pick').disabled=!active||!viewerValid||!objects.size;
@@ -517,9 +625,10 @@ async function begin(){
   $('start').disabled=true;$('support').textContent='';
   let opened=null;
   try{
-    opened=await navigator.xr.requestSession('immersive-ar',{requiredFeatures:['hit-test','dom-overlay'],domOverlay:{root:overlay}});
-    session=opened;editEnabled=true;clearGesture();pendingPlacement=0;lastInput=-Infinity;surfaceReady=false;opened.addEventListener('end',cleanup,{once:true});
+    opened=await navigator.xr.requestSession('immersive-ar',{requiredFeatures:['hit-test','dom-overlay'],optionalFeatures:['anchors'],domOverlay:{root:overlay}});
+    session=opened;anchorMode=opened.enabledFeatures&&!Array.from(opened.enabledFeatures).includes('anchors')?'unsupported':'checking';resetUncertain=false;reliableSince=null;editEnabled=true;clearGesture();pendingPlacement=0;lastInput=-Infinity;surfaceReady=false;opened.addEventListener('end',cleanup,{once:true});
     await renderer.xr.setSession(opened);
+    bindTrackingSpace(renderer.xr.getReferenceSpace());updateTrackingBadge();
     $('intro').hidden=true;$('end').hidden=false;$('hideControls').hidden=false;$('sessionControls').hidden=false;setPlacementMode('surface');setControlsHidden(false);
     const space=await opened.requestReferenceSpace('viewer');
     const source=await opened.requestHitTestSource({space});
@@ -531,6 +640,7 @@ async function begin(){
   }
 }
 function cleanup(){
+  trackedRef?.removeEventListener('reset',handleReferenceReset);trackedRef=null;reliableSince=null;resetUncertain=false;anchorMode='checking';$('trackingBadge').hidden=true;
   clearGesture();viewProjectionInverse=null;viewWorld=null;hitSource?.cancel();hitSource=null;session=null;viewerValid=false;surfaceReady=false;target.visible=false;trackingError='';pendingPlacement=0;lastInput=-Infinity;
   select(null);for(const obj of objects.values())dispose(obj);objects.clear();serial=0;syncList();
   $('intro').hidden=false;$('end').hidden=true;$('hideControls').hidden=true;$('sessionControls').hidden=true;setControlsHidden(false);
@@ -551,8 +661,18 @@ renderer?.setAnimationLoop((time,frame)=>{
   if(frame&&session){
     const wasReady=placementReady(), wasViewer=viewerValid;
     const ref=renderer.xr.getReferenceSpace();
-    const pose=ref&&frame.getViewerPose(ref);viewerValid=!!pose;
-    if(pose){
+    bindTrackingSpace(ref);
+    const pose=ref&&frame.getViewerPose(ref);
+    const reliable=!!pose&&!pose.emulatedPosition;
+    if(!reliable){
+      reliableSince=null;viewerValid=false;pendingPlacement=0;clearGesture();
+      trackingError='Tracking paused. Move slowly towards a textured area.';
+    }else{
+      reliableSince??=time;
+      viewerValid=time-reliableSince>=RECOVERY_MS;
+      trackingError=viewerValid?'':'Restoring room tracking. Hold the phone steady.';
+    }
+    if(viewerValid){
       const p=pose.transform.position,q=pose.transform.orientation;viewer.set(p.x,p.y,p.z);
       rotation.set(q.x,q.y,q.z,q.w);direction.set(0,0,-1).applyQuaternion(rotation);
       const view=pose.views[0];
@@ -568,6 +688,7 @@ renderer?.setAnimationLoop((time,frame)=>{
       }
     }
     target.visible=surfaceReady&&!manualMode()&&!controlsHidden;
+    updateSpatialAnchors(frame,ref,time);
     if(wasReady!==placementReady()||wasViewer!==viewerValid)refresh();
     processPlacement();
   }
