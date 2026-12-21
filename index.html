@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#101820">
-<title>AR Room 0.2.2</title>
+<title>AR Room 0.3.0</title>
 <style>
 *{box-sizing:border-box} [hidden]{display:none!important}
 :root{color-scheme:dark;font-family:system-ui,sans-serif;background:#101820;color:#f2f6f8}
@@ -42,17 +42,28 @@ textarea{width:100%;resize:none;min-height:48px}
 .small{font-size:13px}
 #start{width:100%;margin-top:12px}
 #overlay:fullscreen{background:transparent}
+#cameraTouch{position:absolute;inset:0;touch-action:none;z-index:0}
+.panel{position:relative;z-index:1;touch-action:pan-y}
+#cross{z-index:20}
+#videoBox{display:grid;gap:6px}
+#videoUrl{width:100%;min-width:0}
+#videoStatus{font-size:12px;margin:2px 0;overflow-wrap:anywhere}
+#editHelp{font-size:12px;margin:4px 0}
+#objectDepth{width:100%;accent-color:#5ce5b4;padding:0}
+#placementModes{display:grid;grid-template-columns:repeat(2,1fr)}
+#types{flex-wrap:wrap}#types button{flex:1 1 20%}
 </style>
 <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js"}}</script>
 </head>
 <body>
 <div id="overlay">
-  <div id="top" class="panel"><div class="brand">AR Room <span class="version">0.2.2</span></div><div id="topActions"><button id="hideControls" type="button" hidden>Hide controls</button><button id="end" hidden>Exit AR</button></div></div>
+  <div id="cameraTouch" aria-label="AR touch area"></div>
+  <div id="top" class="panel"><div class="brand">AR Room <span class="version">0.3.0</span></div><div id="topActions"><button id="hideControls" type="button" hidden>Hide controls</button><button id="end" hidden>Exit AR</button></div></div>
   <button id="showControls" type="button" hidden>Show controls</button>
   <section id="intro" class="panel">
     <h1>Make the room yours.</h1>
-    <p>Add TVs, photos and messages to your walls. Look around, select objects and rearrange them.</p>
-    <p class="small">Objects stay in the room during this AR session. Exiting AR clears their positions. TVs are display placeholders, not video players yet.</p>
+    <p>Place screens, photos, messages and 3D objects on walls, floors or in free space.</p>
+    <p class="small">Objects stay in the room during this AR session. Exiting AR clears their positions. Choose a local video or direct video URL before starting AR. YouTube links are not supported in this build.</p>
     <button id="start" class="primary" disabled>Checking AR support…</button>
     <p id="support" class="small" role="status"></p>
   </section>
@@ -62,18 +73,27 @@ textarea{width:100%;resize:none;min-height:48px}
       <button type="button" data-type="tv" class="active" aria-pressed="true">TV</button>
       <button type="button" data-type="picture" aria-pressed="false">Photo</button>
       <button type="button" data-type="message" aria-pressed="false">Message</button>
+      <button type="button" data-type="cube" aria-pressed="false">3D cube</button>
     </div>
     <div id="asset">
+      <div id="videoBox">
+        <label for="videoFile">TV video (optional)</label>
+        <input id="videoFile" type="file" accept="video/*">
+        <input id="videoUrl" type="url" placeholder="Direct HTTPS video URL">
+        <p id="videoStatus" role="status">Choose a local MP4 for the first test.</p>
+      </div>
       <div id="photoBox" hidden><label for="photo">Choose a photo from your phone</label><input id="photo" type="file" accept="image/*"><p id="photoStatus" class="small"></p></div>
       <div id="messageBox" hidden><label for="message">Your wall message</label><textarea id="message" rows="2" maxlength="240" placeholder="Write something…">A little reminder.</textarea></div>
     </div>
     <div id="sessionControls" hidden>
       <div class="row" id="placementModes" role="group" aria-label="Placement mode">
-        <button id="surfaceMode" type="button" class="active" aria-pressed="true">Surface</button>
-        <button id="manualMode" type="button" aria-pressed="false">Manual</button>
+        <button id="surfaceMode" type="button" class="active" aria-pressed="true">Wall</button>
+        <button id="manualMode" type="button" aria-pressed="false">Manual wall</button>
+        <button id="floorMode" type="button" aria-pressed="false">Floor</button>
+        <button id="freeMode" type="button" aria-pressed="false">Free space</button>
       </div>
       <div id="manualSettings" hidden>
-        <div class="row"><label for="manualDistance">Estimated wall distance</label><output id="distanceValue" for="manualDistance">2.0 m</output></div>
+        <div class="row"><label for="manualDistance">Placement distance</label><output id="distanceValue" for="manualDistance">2.0 m</output></div>
         <input type="range" id="manualDistance" min="0.5" max="5" step="0.25" value="2">
         <p id="manualHint">Aim straight at the wall. Adjust the distance to match it. This uses room tracking, not wall detection.</p>
       </div>
@@ -89,6 +109,18 @@ textarea{width:100%;resize:none;min-height:48px}
       <div class="row" style="margin-top:8px">
         <button id="smaller" disabled>− Size</button><button id="larger" disabled>+ Size</button>
         <div id="count">0 objects</div>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <button id="editToggle" class="active" aria-pressed="true">Edit: on</button>
+        <button id="rotateLeft" disabled>↶ Rotate</button><button id="rotateRight" disabled>Rotate ↷</button>
+      </div>
+      <p id="editHelp">Touch and drag an object. Pinch to resize; twist to rotate. Lock to prevent accidental changes.</p>
+      <div id="depthBox" hidden><label for="objectDepth">Selected object distance <output id="objectDepthValue"></output></label>
+        <input id="objectDepth" type="range" min=".4" max="8" step=".05" value="2"></div>
+      <div id="playback" hidden>
+        <div class="row"><button id="loadVideo">Load video</button><button id="playVideo">Play</button><button id="muteVideo">Unmute</button></div>
+        <div class="row"><label for="volume">Volume</label><input id="volume" type="range" min="0" max="1" step=".05" value="0.7"></div>
+        <div class="row"><label for="seekVideo">Progress</label><input id="seekVideo" type="range" min="0" max="1" step=".1" value="0" disabled></div>
       </div>
     </div>
   </section>
@@ -117,29 +149,38 @@ let session=null, hitSource=null, type='tv', selected=null, moving=false, serial
 let photo=null, photoLoad=0, trackingError='', viewerValid=false;
 let pendingPlacement=0, lastInput=-Infinity;
 let placementMode='surface', manualDistance=2, surfaceReady=false, controlsHidden=false;
-const labels={tv:'TV',picture:'Photo',message:'Message'};
+const labels={tv:'TV',picture:'Photo',message:'Message',cube:'3D cube'};
+let editEnabled=true, viewProjectionInverse=null, viewWorld=null, gesture=null;
+const pointers=new Map(), cameraTouch=$('cameraTouch');
+const videoStatus=s=>{$('videoStatus').textContent=s;};
+function manualMode(){return placementMode==='manual'||placementMode==='free';}
+function clearGesture(){pointers.clear();gesture=null;}
 const status = s => {$('status').textContent=s;};
-function manualReady(){return viewerValid&&Math.hypot(direction.x,direction.z)>.18;}
-function placementReady(){return !!session&&viewerValid&&(placementMode==='manual'?manualReady():surfaceReady);}
+function manualReady(){return viewerValid&&(placementMode==='free'||Math.hypot(direction.x,direction.z)>.18);}
+function placementReady(){return !!session&&viewerValid&&(manualMode()?manualReady():surfaceReady);}
 function setPlacementMode(next){
   placementMode=next;pendingPlacement=0;
-  for(const id of ['surfaceMode','manualMode']){
+  clearGesture();
+  for(const id of ['surfaceMode','manualMode','floorMode','freeMode']){
     const isActive=id===next+'Mode';$(id).classList.toggle('active',isActive);$(id).setAttribute('aria-pressed',String(isActive));
   }
-  $('manualSettings').hidden=next!=='manual';
-  target.visible=surfaceReady&&next==='surface'&&!controlsHidden;refresh();
+  $('manualSettings').hidden=!manualMode();
+  $('manualHint').textContent=next==='free'?'Aim anywhere and set the distance from your phone.':'Aim straight at the wall. Adjust the distance to match it. This uses room tracking, not wall detection.';
+  target.visible=surfaceReady&&!manualMode()&&!controlsHidden;refresh();
 }
 $('surfaceMode').onclick=()=>setPlacementMode('surface');
 $('manualMode').onclick=()=>setPlacementMode('manual');
+$('floorMode').onclick=()=>setPlacementMode('floor');
+$('freeMode').onclick=()=>setPlacementMode('free');
 $('manualDistance').oninput=()=>{manualDistance=Number($('manualDistance').value);$('distanceValue').textContent=manualDistance.toFixed(2).replace(/0$/,'')+' m';pendingPlacement=0;refresh();};
 function setControlsHidden(hide){
   controlsHidden=!!session&&hide;pendingPlacement=0;
-  if(controlsHidden)moving=false;
+  if(controlsHidden){moving=false;clearGesture();}
   $('top').hidden=controlsHidden;$('controls').hidden=controlsHidden;
   $('showControls').hidden=!controlsHidden;
   $('cross').hidden=!session||controlsHidden;
-  target.visible=!!session&&surfaceReady&&placementMode==='surface'&&!controlsHidden;
-  if(selected)selected.userData.outline.visible=!controlsHidden;
+  target.visible=!!session&&surfaceReady&&!manualMode()&&!controlsHidden;
+  if(selected)selected.userData.outline.visible=!controlsHidden&&editEnabled;
   refresh();
 }
 $('hideControls').onclick=()=>setControlsHidden(true);
@@ -151,6 +192,7 @@ function changeType(next){
     b.classList.toggle('active',b.dataset.type===type);
     b.setAttribute('aria-pressed',String(b.dataset.type===type));
   }
+  $('videoBox').hidden=type!=='tv';
   $('photoBox').hidden=type!=='picture';
   $('messageBox').hidden=type!=='message';
   moving=false;pendingPlacement=0;refresh();
@@ -200,7 +242,7 @@ function tvCanvas(){
   const c=document.createElement('canvas');c.width=960;c.height=540;const x=c.getContext('2d');
   const g=x.createLinearGradient(0,0,960,540);g.addColorStop(0,'#142c46');g.addColorStop(1,'#224a60');x.fillStyle=g;x.fillRect(0,0,960,540);
   x.textAlign='center';x.fillStyle='#fff';x.font='bold 52px sans-serif';x.fillText('AR ROOM TV',480,268);
-  x.font='28px sans-serif';x.fillStyle='#b6dee0';x.fillText('Video coming in a later update',480,318);
+  x.font='28px sans-serif';x.fillStyle='#b6dee0';x.fillText('Load a video to play',480,318);
   return c;
 }
 function createObject(){
@@ -212,36 +254,98 @@ function createObject(){
   }else if(type==='message'){
     if(!$('message').value.trim())return;
     content=messageCanvas($('message').value.trim());width=.7;height=.4375;
-  }else{content=tvCanvas();width=.8;height=.45;}
+  }else if(type==='cube'){width=.45;height=.45;}else{content=tvCanvas();width=.8;height=.45;}
   const group=new THREE.Group();
-  const frame=new THREE.Mesh(new THREE.BoxGeometry(width+.05,height+.05,.04),
-    new THREE.MeshBasicMaterial({color:type==='tv'?0x141414:0x4e4033}));
-  const face=new THREE.Mesh(new THREE.PlaneGeometry(width,height),new THREE.MeshBasicMaterial({map:texture(content),toneMapped:false}));
-  face.position.z=.021;group.add(frame,face);
-  const outline=new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeometry(width+.07,height+.07,.05)),new THREE.LineBasicMaterial({color:0x5ce5b4,depthTest:false}));
+  const isCube=type==='cube';
+  const frame=new THREE.Mesh(new THREE.BoxGeometry(width+(isCube?0:.05),height+(isCube?0:.05),isCube?.45:.04),
+    isCube?new THREE.MeshNormalMaterial():new THREE.MeshBasicMaterial({color:type==='tv'?0x141414:0x4e4033}));
+  group.add(frame);
+  if(!isCube){
+    const face=new THREE.Mesh(new THREE.PlaneGeometry(width,height),new THREE.MeshBasicMaterial({map:texture(content),toneMapped:false}));
+    face.position.z=.021;group.add(face);group.userData.face=face;
+  }
+  const outline=new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeometry(width+.07,height+.07,isCube?.48:.05)),new THREE.LineBasicMaterial({color:0x5ce5b4,depthTest:false}));
   outline.visible=false;group.add(outline);group.userData.outline=outline;
-  group.userData.id=String(++serial);group.userData.label=labels[type]+' '+serial;
-  placeOnWall(group);scene.add(group);objects.set(group.userData.id,group);select(group);syncList();
+  Object.assign(group.userData,{id:String(++serial),label:labels[type]+' '+serial,type,height:height+(isCube?0:.05),surfaceOffset:isCube?.225:.03});
+  placeObject(group);scene.add(group);objects.set(group.userData.id,group);select(group);syncList();
+  if(type==='tv'&&($('videoFile').files[0]||$('videoUrl').value.trim()))attachVideo(group,false);
 }
-function placeOnWall(group){
-  if(placementMode==='manual'){
+function placeObject(group){
+  const mode=placementMode;
+  if(manualMode()){
     position.copy(viewer).addScaledVector(direction,manualDistance);
-    normal.set(-direction.x,0,-direction.z).normalize();
+    normal.copy(mode==='free'?direction.clone().negate():new THREE.Vector3(-direction.x,0,-direction.z)).normalize();
   }else{
     position.setFromMatrixPosition(target.matrix);
     normal.setFromMatrixColumn(target.matrix,1).normalize();
     if(normal.dot(new THREE.Vector3().subVectors(viewer,position))<0)normal.negate();
   }
-  const right=new THREE.Vector3().crossVectors(up,normal).normalize();
-  const vertical=new THREE.Vector3().crossVectors(normal,right).normalize();
-  group.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(right,vertical,normal));
-  group.position.copy(position).addScaledVector(normal,.03*group.scale.x);
+  group.userData.mode=mode;
+  group.position.copy(position);
+  if(mode==='floor'){
+    const front=new THREE.Vector3(viewer.x-position.x,0,viewer.z-position.z);
+    if(front.lengthSq()<1e-6)front.set(-direction.x,0,-direction.z);
+    if(front.lengthSq()<1e-6)front.set(0,0,1);
+    front.normalize();
+    group.quaternion.setFromAxisAngle(up,Math.atan2(front.x,front.z));
+    group.position.y+=group.userData.height*group.scale.x/2;
+    group.userData.planeNormal=up.clone();
+  }else{
+    const verticalReference=mode==='free'?up.clone().applyQuaternion(rotation):up;
+    const right=new THREE.Vector3().crossVectors(verticalReference,normal).normalize();
+    if(right.lengthSq()<1e-6)right.set(1,0,0).applyQuaternion(rotation);
+    const vertical=new THREE.Vector3().crossVectors(normal,right).normalize();
+    group.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(right,vertical,normal));
+    if(mode!=='free')group.position.addScaledVector(normal,group.userData.surfaceOffset*group.scale.x);
+    group.userData.planeNormal=normal.clone();
+  }
 }
+function detachVideo(group){
+  const v=group.userData.video;
+  if(v){v.pause();v.removeAttribute('src');v.load();v.remove();delete group.userData.video;}
+  if(group.userData.videoObjectUrl){URL.revokeObjectURL(group.userData.videoObjectUrl);delete group.userData.videoObjectUrl;}
+}
+function attachVideo(group,playNow){
+  if(!group||group.userData.type!=='tv')return;
+  const file=$('videoFile').files[0], url=$('videoUrl').value.trim();
+  if(!file&&!url){videoStatus('Choose a video file or direct video URL first.');return;}
+  let src;
+  if(!file){try{const u=new URL(url);if(u.protocol!=='https:')throw Error();if(/(^|\.)youtube\.com$|(^|\.)youtu\.be$/.test(u.hostname))throw Error();src=u.href;}catch{videoStatus('Use a direct HTTPS video URL, not a YouTube page.');return;}}
+  detachVideo(group);
+  const v=document.createElement('video');
+  v.playsInline=true;v.muted=true;v.loop=true;v.preload='auto';v.volume=.7;v.hidden=true;
+  if(file){src=URL.createObjectURL(file);group.userData.videoObjectUrl=src;}else v.crossOrigin='anonymous';
+  v.src=src;document.body.append(v);group.userData.video=v;
+  const face=group.userData.face;
+  face.material.map?.dispose();face.material.map=new THREE.VideoTexture(v);face.material.map.colorSpace=THREE.SRGBColorSpace;face.material.needsUpdate=true;
+  v.addEventListener('loadedmetadata',()=>{if(group.userData.video!==v)return;videoStatus('Video ready. Tap Play if needed.');syncPlayback();});
+  v.addEventListener('error',()=>{if(group.userData.video!==v)return;videoStatus('Video failed. Try a local MP4 or a link allowing cross-origin video.');syncPlayback();});
+  for(const event of ['play','pause','timeupdate','durationchange','volumechange'])v.addEventListener(event,()=>{if(selected===group&&group.userData.video===v)syncPlayback();});
+  videoStatus('Loading video…');syncPlayback();
+  if(playNow)startVideo(v);else v.play().catch(()=>{if(group.userData.video===v)videoStatus('Video loaded or loading. Select the TV and tap Play.');});
+}
+function startVideo(v){v.play().catch(()=>videoStatus('Playback failed. Try a local MP4 and tap Play again.'));}
+function syncPlayback(){
+  const tv=selected?.userData.type==='tv',v=tv&&selected.userData.video;
+  $('playback').hidden=!tv;
+  $('playVideo').disabled=$('muteVideo').disabled=$('volume').disabled=!v;
+  $('playVideo').textContent=v&&!v.paused?'Pause':'Play';
+  $('muteVideo').textContent=v&&!v.muted?'Mute':'Unmute';
+  $('seekVideo').disabled=!v||!Number.isFinite(v.duration)||v.duration<=0;
+  if(v){$('volume').value=v.volume;$('seekVideo').max=Number.isFinite(v.duration)?v.duration:1;$('seekVideo').value=v.currentTime||0;}
+}
+$('loadVideo').onclick=()=>attachVideo(selected,true);
+$('playVideo').onclick=()=>{const v=selected?.userData.video;if(v){if(v.paused)startVideo(v);else v.pause();}};
+$('muteVideo').onclick=()=>{const v=selected?.userData.video;if(v)v.muted=!v.muted;};
+$('volume').oninput=()=>{const v=selected?.userData.video;if(v){v.volume=Number($('volume').value);v.muted=v.volume===0;}};
+$('seekVideo').oninput=()=>{const v=selected?.userData.video;if(v&&Number.isFinite(v.duration))v.currentTime=Number($('seekVideo').value);};
+$('videoFile').onchange=()=>{if($('videoFile').files[0]){$('videoUrl').value='';videoStatus('Local video selected. Place a TV or tap Load video.');}};
+$('videoUrl').oninput=()=>{if($('videoUrl').value.trim())$('videoFile').value='';};
 function select(group){
   if(selected)selected.userData.outline.visible=false;
   selected=group;moving=false;pendingPlacement=0;
-  if(selected)selected.userData.outline.visible=!controlsHidden;
-  $('objects').value=selected?.userData.id||'';refresh();
+  if(selected)selected.userData.outline.visible=!controlsHidden&&editEnabled;
+  $('objects').value=selected?.userData.id||'';syncPlayback();refresh();
 }
 function syncList(){
   $('objects').replaceChildren(new Option('No selection',''));
@@ -249,35 +353,35 @@ function syncList(){
   $('objects').value=selected?.userData.id||'';refresh();
 }
 function dispose(group){
-  scene.remove(group);
+  detachVideo(group);scene.remove(group);
   group.traverse(o=>{o.geometry?.dispose();if(o.material){o.material.map?.dispose();o.material.dispose();}});
 }
 function placeOrMove(){
-  if(controlsHidden||!placementReady())return false;
-  if(moving&&selected){placeOnWall(selected);moving=false;refresh();return true;}
+  if(controlsHidden||!editEnabled||!placementReady())return false;
+  if(moving&&selected){placeObject(selected);moving=false;refresh();return true;}
   const count=objects.size;createObject();return objects.size>count;
 }
 function requestPlacement(){
-  if(!session||controlsHidden||$('place').disabled)return;
+  if(!session||controlsHidden||!editEnabled||$('place').disabled)return;
   const now=performance.now();
   // DOM pointerup, click and WebXR select may describe the same physical tap.
   if(now-lastInput<400)return;
   lastInput=now;
   pendingPlacement=now+1500;
-  status(placementMode==='manual'?'Placement requested. Hold the phone steady.':'Placement requested. Hold the centre circle on the wall.');
+  status(manualMode()?'Placement requested. Hold the phone steady.':'Placement requested. Hold the centre circle on the chosen surface.');
 }
 function processPlacement(){
   if(!pendingPlacement)return;
   if(performance.now()>pendingPlacement){
     pendingPlacement=0;
-    status(placementMode==='manual'?'Tracking unavailable. Aim straight ahead and move slowly.':'No vertical surface found. Try a corner, doorframe or Manual mode.');
+    status(manualMode()?'Tracking unavailable. Move slowly.':'No matching surface found. Try a textured area or another placement mode.');
     return;
   }
   if(!placementReady())return;
   pendingPlacement=0;
   try{
     const wasMoving=moving;
-    if(placeOrMove())status(wasMoving?'Object moved.':placementMode==='manual'?'Object placed at estimated distance.':'Object placed. Aim at another wall to add more.');
+    if(placeOrMove())status(wasMoving?'Object moved.':manualMode()?'Object placed at estimated distance.':'Object placed. Touch it to move it.');
     else status('Choose a photo or message first, or delete an object if the room is full.');
   }catch(e){console.error(e);status('Placement failed: '+(e.message||'unknown error'));}
 }
@@ -296,47 +400,125 @@ $('pick').onclick=pick;
 $('objects').onchange=()=>select(objects.get($('objects').value)||null);
 $('move').onclick=()=>{if(selected){moving=!moving;pendingPlacement=0;refresh();}};
 $('remove').onclick=()=>{if(!selected)return;const obj=selected;select(null);objects.delete(obj.userData.id);dispose(obj);syncList();};
-function resize(factor){
-  if(!selected)return;const old=selected.scale.x, next=THREE.MathUtils.clamp(old*factor,.35,2.5);
-  const front=new THREE.Vector3(0,0,1).applyQuaternion(selected.quaternion);
-  selected.position.addScaledVector(front,.03*(next-old));selected.scale.setScalar(next);refresh();
+function resizeTo(group,next){
+  const old=group.scale.x;next=THREE.MathUtils.clamp(next,.35,2.5);
+  if(group.userData.mode==='floor')group.position.y+=group.userData.height*(next-old)/2;
+  else if(group.userData.mode!=='free')group.position.addScaledVector(group.userData.planeNormal,group.userData.surfaceOffset*(next-old));
+  group.scale.setScalar(next);
 }
+function resize(factor){if(selected&&editEnabled){resizeTo(selected,selected.scale.x*factor);refresh();}}
 $('smaller').onclick=()=>resize(.85);
 $('larger').onclick=()=>resize(1.18);
+function rotateObject(group,angle){
+  if(group.userData.mode==='floor')group.rotateOnWorldAxis(up,angle);
+  else group.rotateZ(angle);
+}
+$('rotateLeft').onclick=()=>{if(selected&&editEnabled)rotateObject(selected,-Math.PI/12);};
+$('rotateRight').onclick=()=>{if(selected&&editEnabled)rotateObject(selected,Math.PI/12);};
+$('editToggle').onclick=()=>{
+  editEnabled=!editEnabled;moving=false;pendingPlacement=0;clearGesture();
+  if(selected)selected.userData.outline.visible=editEnabled&&!controlsHidden;
+  refresh();
+};
+$('objectDepth').oninput=()=>{
+  if(!selected||selected.userData.mode!=='free'||!viewerValid||!editEnabled)return;
+  const d=selected.position.clone().sub(viewer).normalize();
+  selected.position.copy(viewer).addScaledVector(d,Number($('objectDepth').value));
+  $('objectDepthValue').textContent=Number($('objectDepth').value).toFixed(2)+' m';
+};
+function screenRay(x,y){
+  if(!viewerValid||!viewProjectionInverse||!viewWorld)return null;
+  const rect=overlay.getBoundingClientRect();
+  if(!rect.width||!rect.height)return null;
+  const vector=new THREE.Vector3(2*(x-rect.left)/rect.width-1,1-2*(y-rect.top)/rect.height,.5).applyMatrix4(viewProjectionInverse).applyMatrix4(viewWorld);
+  const origin=new THREE.Vector3().setFromMatrixPosition(viewWorld);
+  return new THREE.Ray(origin,vector.sub(origin).normalize());
+}
+function objectAt(x,y){
+  const r=screenRay(x,y);if(!r)return null;
+  ray.ray.copy(r);scene.updateMatrixWorld(true);
+  const hits=ray.intersectObjects([...objects.values()],true).filter(h=>h.object.isMesh);
+  if(!hits.length)return null;
+  let g=hits[0].object;while(g.parent&&!g.userData.id)g=g.parent;
+  return g.userData.id?g:null;
+}
+function resetGesture(){
+  if(!gesture||!pointers.size)return;
+  const pts=[...pointers.values()],g=gesture.group;
+  gesture.startScale=g.scale.x;gesture.startQuaternion=g.quaternion.clone();
+  const x=pts.reduce((n,p)=>n+p.x,0)/pts.length,y=pts.reduce((n,p)=>n+p.y,0)/pts.length;
+  const n=g.userData.mode==='free'?direction.clone().negate():g.userData.planeNormal;
+  gesture.plane=new THREE.Plane().setFromNormalAndCoplanarPoint(n,g.position);
+  const hit=screenRay(x,y)?.intersectPlane(gesture.plane,new THREE.Vector3());
+  gesture.offset=hit?g.position.clone().sub(hit):null;
+  if(pts.length===2){gesture.span=Math.max(5,Math.hypot(pts[1].x-pts[0].x,pts[1].y-pts[0].y));gesture.angle=Math.atan2(pts[1].y-pts[0].y,pts[1].x-pts[0].x);}
+}
+cameraTouch.addEventListener('pointerdown',e=>{
+  if(!session||controlsHidden||!editEnabled||pointers.size>=2)return;
+  e.preventDefault();pendingPlacement=0;
+  const p={x:e.clientX,y:e.clientY,startX:e.clientX,startY:e.clientY};pointers.set(e.pointerId,p);
+  try{cameraTouch.setPointerCapture(e.pointerId);}catch{}
+  if(pointers.size===1){const hit=objectAt(p.x,p.y);gesture={group:hit,changed:false};if(hit){select(hit);resetGesture();}}
+  else if(gesture){gesture.changed=true;if(gesture.group)resetGesture();}
+});
+cameraTouch.addEventListener('pointermove',e=>{
+  const p=pointers.get(e.pointerId);if(!p||!gesture)return;
+  p.x=e.clientX;p.y=e.clientY;if(Math.hypot(p.x-p.startX,p.y-p.startY)>5)gesture.changed=true;
+  const g=gesture.group;if(!g||!gesture.changed)return;
+  const pts=[...pointers.values()],x=pts.reduce((n,p)=>n+p.x,0)/pts.length,y=pts.reduce((n,p)=>n+p.y,0)/pts.length;
+  const hit=gesture.offset&&screenRay(x,y)?.intersectPlane(gesture.plane,new THREE.Vector3());
+  if(hit){const next=hit.add(gesture.offset);if(next.distanceTo(viewer)<20)g.position.copy(next);}
+  if(pts.length===2){
+    const span=Math.hypot(pts[1].x-pts[0].x,pts[1].y-pts[0].y),angle=Math.atan2(pts[1].y-pts[0].y,pts[1].x-pts[0].x);
+    // Set absolute pinch scale, preserving the surface offset.
+    const next=THREE.MathUtils.clamp(gesture.startScale*span/gesture.span,.35,2.5);
+    if(hit){if(g.userData.mode==='floor')g.position.y+=g.userData.height*(next-gesture.startScale)/2;
+      else if(g.userData.mode!=='free')g.position.addScaledVector(g.userData.planeNormal,g.userData.surfaceOffset*(next-gesture.startScale));g.scale.setScalar(next);}
+    else resizeTo(g,next);
+    g.quaternion.copy(gesture.startQuaternion);rotateObject(g,gesture.angle-angle);
+  }
+});
+function endPointer(e,cancel=false){
+  if(!pointers.has(e.pointerId))return;
+  const old=gesture;pointers.delete(e.pointerId);
+  if(cancel){clearGesture();return;}
+  if(pointers.size){if(old?.group)resetGesture();return;}
+  gesture=null;
+  if(old&&!old.group&&!old.changed)requestPlacement();
+  else if(old?.group){lastInput=performance.now();refresh();}
+}
+cameraTouch.addEventListener('pointerup',e=>endPointer(e));
+cameraTouch.addEventListener('pointercancel',e=>endPointer(e,true));
+cameraTouch.addEventListener('lostpointercapture',e=>endPointer(e,true));
 function refresh(){
   const active=!!session, ready=placementReady();
-  const contentReady=type==='tv'||(type==='picture'?!!photo:!!$('message').value.trim());
+  const contentReady=type==='tv'||type==='cube'||(type==='picture'?!!photo:!!$('message').value.trim());
   $('cross').classList.toggle('ready',ready);
-  $('place').disabled=!active||(!moving&&(!contentReady||objects.size>=30));
+  $('place').disabled=!active||!editEnabled||(!moving&&(!contentReady||objects.size>=30));
   $('place').classList.toggle('wall-ready',ready);
-  $('place').textContent=ready?(moving?'Place here':'Place '+labels[type]):placementMode==='manual'?'Aim ahead':'Find wall';
+  $('place').textContent=ready?(moving?'Place here':'Place '+labels[type]):manualMode()?'Aim ahead':placementMode==='floor'?'Find floor':'Find wall';
   $('pick').disabled=!active||!viewerValid||!objects.size;
-  $('move').disabled=!selected;$('move').textContent=moving?'Cancel':'Move';
-  $('remove').disabled=$('smaller').disabled=$('larger').disabled=!selected;
+  $('move').disabled=!selected||!editEnabled;$('move').textContent=moving?'Cancel':'Move';
+  $('remove').disabled=$('smaller').disabled=$('larger').disabled=$('rotateLeft').disabled=$('rotateRight').disabled=!selected||!editEnabled;
+  $('editToggle').textContent=editEnabled?'Edit: on':'Locked';$('editToggle').classList.toggle('active',editEnabled);$('editToggle').setAttribute('aria-pressed',String(editEnabled));
+  $('depthBox').hidden=selected?.userData.mode!=='free'||!editEnabled;
+  if(selected?.userData.mode==='free'&&viewerValid){const d=selected.position.distanceTo(viewer);$('objectDepth').value=d;$('objectDepthValue').textContent=d.toFixed(2)+' m';}
   $('count').textContent=objects.size+' object'+(objects.size===1?'':'s');
   if(!active||pendingPlacement)return;
-  status(trackingError||(moving?(ready?'Tap Place here to move '+selected.userData.label+'.':'Aim at a wall to move '+selected.userData.label+'.'):
+  status(trackingError||(!editEnabled?'Objects locked. Turn editing on to move or place objects.':moving?(ready?'Tap Place here to move '+selected.userData.label+'.':'Aim at the chosen surface to move '+selected.userData.label+'.'):
     !contentReady?'Choose your '+(type==='picture'?'photo.':'message.'):objects.size>=30?'Room limit reached. Delete an object first.':
-    placementMode==='manual'?(ready?'Manual placement at '+manualDistance+' m. Tap to place.':'Aim straight ahead to restore tracking.'):
-    ready?'Wall found. Place '+labels[type]+' or select an object.':'Point at a textured wall or switch to Manual.'));
+    manualMode()?(ready?'Placement at '+manualDistance+' m. Tap to place.':'Move slowly to restore tracking.'):
+    ready?'Surface found. Place '+labels[type]+' or touch an object.':placementMode==='floor'?'Point at the floor and move slowly.':'Point at a textured wall or switch to Manual wall.'));
 }
 const overlay=$('overlay');
-overlay.addEventListener('beforexrselect',e=>{
-  if(controlsHidden||e.target?.closest?.('.panel,#showControls'))e.preventDefault();
-});
-function tapCamera(e){
-  if(!controlsHidden&&!e.target?.closest?.('.panel,#showControls'))requestPlacement();
-}
-overlay.addEventListener('pointerup',tapCamera);
-overlay.addEventListener('click',tapCamera);
-const controller=renderer?.xr.getController(0);
-if(controller){scene.add(controller);controller.addEventListener('select',requestPlacement);}
+// DOM overlay owns touch gestures and placement to avoid duplicate XR selection events.
+overlay.addEventListener('beforexrselect',e=>e.preventDefault());
 async function begin(){
   $('start').disabled=true;$('support').textContent='';
   let opened=null;
   try{
     opened=await navigator.xr.requestSession('immersive-ar',{requiredFeatures:['hit-test','dom-overlay'],domOverlay:{root:overlay}});
-    session=opened;pendingPlacement=0;lastInput=-Infinity;surfaceReady=false;opened.addEventListener('end',cleanup,{once:true});
+    session=opened;editEnabled=true;clearGesture();pendingPlacement=0;lastInput=-Infinity;surfaceReady=false;opened.addEventListener('end',cleanup,{once:true});
     await renderer.xr.setSession(opened);
     $('intro').hidden=true;$('end').hidden=false;$('hideControls').hidden=false;$('sessionControls').hidden=false;setPlacementMode('surface');setControlsHidden(false);
     const space=await opened.requestReferenceSpace('viewer');
@@ -349,7 +531,7 @@ async function begin(){
   }
 }
 function cleanup(){
-  hitSource?.cancel();hitSource=null;session=null;viewerValid=false;surfaceReady=false;target.visible=false;trackingError='';pendingPlacement=0;lastInput=-Infinity;
+  clearGesture();viewProjectionInverse=null;viewWorld=null;hitSource?.cancel();hitSource=null;session=null;viewerValid=false;surfaceReady=false;target.visible=false;trackingError='';pendingPlacement=0;lastInput=-Infinity;
   select(null);for(const obj of objects.values())dispose(obj);objects.clear();serial=0;syncList();
   $('intro').hidden=false;$('end').hidden=true;$('hideControls').hidden=true;$('sessionControls').hidden=true;setControlsHidden(false);
   $('start').disabled=false;$('support').textContent='AR session ended. Positions were cleared.';
@@ -373,6 +555,8 @@ renderer?.setAnimationLoop((time,frame)=>{
     if(pose){
       const p=pose.transform.position,q=pose.transform.orientation;viewer.set(p.x,p.y,p.z);
       rotation.set(q.x,q.y,q.z,q.w);direction.set(0,0,-1).applyQuaternion(rotation);
+      const view=pose.views[0];
+      if(view){viewProjectionInverse=new THREE.Matrix4().fromArray(view.projectionMatrix).invert();viewWorld=new THREE.Matrix4().fromArray(view.transform.matrix);}
     }
     surfaceReady=false;
     if(hitSource&&ref&&viewerValid){
@@ -380,10 +564,10 @@ renderer?.setAnimationLoop((time,frame)=>{
         const hp=hit.getPose(ref);if(!hp)continue;
         target.matrix.fromArray(hp.transform.matrix);target.matrixWorldNeedsUpdate=true;
         normal.setFromMatrixColumn(target.matrix,1).normalize();
-        if(Math.abs(normal.y)<.5){surfaceReady=true;break;}
+        if(placementMode==='floor'?normal.y>.75:Math.abs(normal.y)<.5){surfaceReady=true;break;}
       }
     }
-    target.visible=surfaceReady&&placementMode==='surface'&&!controlsHidden;
+    target.visible=surfaceReady&&!manualMode()&&!controlsHidden;
     if(wasReady!==placementReady()||wasViewer!==viewerValid)refresh();
     processPlacement();
   }
@@ -393,3 +577,4 @@ window.addEventListener('resize',()=>{camera.aspect=innerWidth/innerHeight;camer
 </script>
 </body>
 </html>
+
