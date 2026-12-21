@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#101820">
-<title>AR Room 0.3.1</title>
+<title>AR Room 0.4.0</title>
 <style>
 *{box-sizing:border-box} [hidden]{display:none!important}
 :root{color-scheme:dark;font-family:system-ui,sans-serif;background:#101820;color:#f2f6f8}
@@ -61,7 +61,7 @@ textarea{width:100%;resize:none;min-height:48px}
 <body>
 <div id="overlay">
   <div id="cameraTouch" aria-label="AR touch area"></div>
-  <div id="top" class="panel"><div class="brand">AR Room <span class="version">0.3.1</span></div><div id="topActions"><button id="hideControls" type="button" hidden>Hide controls</button><button id="end" hidden>Exit AR</button></div></div>
+  <div id="top" class="panel"><div class="brand">AR Room <span class="version">0.4.0</span></div><div id="topActions"><button id="hideControls" type="button" hidden>Hide controls</button><button id="end" hidden>Exit AR</button></div></div>
   <button id="showControls" type="button" hidden>Show controls</button>
   <section id="intro" class="panel">
     <h1>Make the room yours.</h1>
@@ -78,6 +78,7 @@ textarea{width:100%;resize:none;min-height:48px}
       <button type="button" data-type="picture" aria-pressed="false">Photo</button>
       <button type="button" data-type="message" aria-pressed="false">Message</button>
       <button type="button" data-type="cube" aria-pressed="false">3D cube</button>
+      <button type="button" data-type="model" aria-pressed="false">3D model</button>
     </div>
     <div id="asset">
       <div id="videoBox">
@@ -87,6 +88,7 @@ textarea{width:100%;resize:none;min-height:48px}
         <p id="videoStatus" role="status">Choose a local MP4 for the first test.</p>
       </div>
       <div id="photoBox" hidden><label for="photo">Choose a photo from your phone</label><input id="photo" type="file" accept="image/*"><p id="photoStatus" class="small"></p></div>
+      <div id="modelBox" hidden><label for="modelFile">Choose a GLB model from your phone (up to 40 MB)</label><input id="modelFile" type="file" accept=".glb,model/gltf-binary"><p id="modelStatus" class="small" role="status">Choose a GLB file before starting AR.</p></div>
       <div id="messageBox" hidden><label for="message">Your wall message</label><textarea id="message" rows="2" maxlength="240" placeholder="Write something…">A little reminder.</textarea></div>
     </div>
     <div id="sessionControls" hidden>
@@ -133,6 +135,8 @@ textarea{width:100%;resize:none;min-height:48px}
 import * as THREE from 'three';
 const $ = id => document.getElementById(id);
 const scene = new THREE.Scene();
+scene.add(new THREE.HemisphereLight(0xffffff,0x777777,2));
+const modelLight=new THREE.DirectionalLight(0xffffff,2);modelLight.position.set(3,5,4);scene.add(modelLight);
 const camera = new THREE.PerspectiveCamera(70,innerWidth/innerHeight,.01,50);
 let renderer;
 try {
@@ -153,7 +157,8 @@ let session=null, hitSource=null, type='tv', selected=null, moving=false, serial
 let photo=null, photoLoad=0, trackingError='', viewerValid=false;
 let pendingPlacement=0, lastInput=-Infinity;
 let placementMode='surface', manualDistance=2, surfaceReady=false, controlsHidden=false;
-const labels={tv:'TV',picture:'Photo',message:'Message',cube:'3D cube'};
+const labels={tv:'TV',picture:'Photo',message:'Message',cube:'3D cube',model:'3D model'};
+let modelAsset=null,modelTicket=0,modelClone=null;
 let editEnabled=true, viewProjectionInverse=null, viewWorld=null, gesture=null;
 const pointers=new Map(), cameraTouch=$('cameraTouch');
 let trackedRef=null, reliableSince=null, anchorMode='checking', resetUncertain=false;
@@ -301,6 +306,8 @@ function changeType(next){
   $('videoBox').hidden=type!=='tv';
   $('photoBox').hidden=type!=='picture';
   $('messageBox').hidden=type!=='message';
+  $('modelBox').hidden=type!=='model';
+  if(type==='model'&&session)setPlacementMode('floor');
   moving=false;pendingPlacement=0;refresh();
 }
 $('types').addEventListener('click',e=>{const next=e.target.dataset.type;if(next)changeType(next);});
@@ -321,6 +328,71 @@ $('photo').addEventListener('change',async()=>{
   finally{URL.revokeObjectURL(url);refresh();}
 });
 $('message').addEventListener('input',refresh);
+function disposeModelResources(root){
+  const geometries=new Set(),materials=new Set(),textures=new Set();
+  root.traverse(o=>{
+    if(o.geometry)geometries.add(o.geometry);
+    for(const m of (Array.isArray(o.material)?o.material:[o.material])){
+      if(!m)continue;materials.add(m);
+      for(const v of Object.values(m))if(v?.isTexture)textures.add(v);
+    }
+  });
+  for(const g of geometries)g.dispose();
+  for(const t of textures)t.dispose();
+  for(const m of materials)m.dispose();
+}
+function independentModelClone(root){
+  const result=modelClone(root);
+  const geometries=new Map(),materials=new Map(),textures=new Map();
+  function cloneMaterial(m){
+    if(!materials.has(m)){
+      const c=m.clone();
+      for(const k of Object.keys(m))if(m[k]?.isTexture){
+        const t=m[k];if(!textures.has(t))textures.set(t,t.clone());
+        c[k]=textures.get(t);
+      }
+      materials.set(m,c);
+    }
+    return materials.get(m);
+  }
+  result.traverse(o=>{
+    if(o.geometry){const g=o.geometry;if(!geometries.has(g))geometries.set(g,g.clone());o.geometry=geometries.get(g);}
+    if(o.material)o.material=Array.isArray(o.material)?o.material.map(cloneMaterial):cloneMaterial(o.material);
+  });
+  return result;
+}
+$('modelFile').addEventListener('change',async()=>{
+  const file=$('modelFile').files[0],ticket=++modelTicket;
+  if(modelAsset){disposeModelResources(modelAsset.root);modelAsset=null;}refresh();
+  if(!file){$('modelStatus').textContent='No model selected.';return;}
+  if(!/\.glb$/i.test(file.name)||file.size>40*1024*1024){$('modelStatus').textContent='Choose a GLB file up to 40 MB.';return;}
+  $('modelStatus').textContent='Loading 3D model…';
+  let root;
+  try{
+    const [loader,utils]=await Promise.all([
+      import('https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/loaders/GLTFLoader.js'),
+      import('https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/utils/SkeletonUtils.js')
+    ]);
+    const buffer=await file.arrayBuffer();
+    if(buffer.byteLength<12||new DataView(buffer).getUint32(0,true)!==0x46546c67)throw Error('Invalid GLB');
+    const gltf=await new loader.GLTFLoader().parseAsync(buffer,'');
+    root=gltf.scene;root.updateMatrixWorld(true);
+    if(ticket!==modelTicket){disposeModelResources(root);return;}
+    const box=new THREE.Box3().setFromObject(root),size=box.getSize(new THREE.Vector3());
+    const largest=Math.max(size.x,size.y,size.z);
+    if(box.isEmpty()||!Number.isFinite(largest)||largest<=0)throw Error('No visible model geometry');
+    const centre=box.getCenter(new THREE.Vector3()),factor=.6/largest;
+    const pivot=new THREE.Group();pivot.add(root);pivot.position.copy(centre).multiplyScalar(-factor);pivot.scale.setScalar(factor);
+    const wrapper=new THREE.Group();wrapper.add(pivot);
+    modelClone=utils.clone;
+    modelAsset={root:wrapper,size:size.multiplyScalar(factor),name:file.name.replace(/\.glb$/i,'')};
+    $('modelStatus').textContent=file.name+' ready. Use Floor for upright objects. Initial size: 60 cm maximum dimension.';
+  }catch(e){
+    if(root)disposeModelResources(root);
+    if(ticket===modelTicket)$('modelStatus').textContent='Model failed to load. Try a standard, self-contained GLB without Draco or KTX2 compression.';
+    console.warn(e);
+  }finally{if(ticket===modelTicket)refresh();}
+});
 function texture(canvas){
   const t=new THREE.CanvasTexture(canvas);t.colorSpace=THREE.SRGBColorSpace;return t;
 }
@@ -354,6 +426,16 @@ function tvCanvas(){
 function createObject(){
   if(objects.size>=30){status('Room limit reached. Delete an object first.');return;}
   let content,width,height;
+  if(type==='model'){
+    if(!modelAsset)return;
+    const group=new THREE.Group(),size=modelAsset.size;
+    group.add(independentModelClone(modelAsset.root));
+    const box=new THREE.BoxGeometry(size.x+.025,size.y+.025,size.z+.025);
+    const outline=new THREE.LineSegments(new THREE.EdgesGeometry(box),new THREE.LineBasicMaterial({color:0x5ce5b4,depthTest:false}));box.dispose();
+    outline.visible=false;group.add(outline);
+    Object.assign(group.userData,{id:String(++serial),label:modelAsset.name+' '+serial,type,height:size.y,surfaceOffset:size.z/2+.005,outline});
+    placeObject(group);scene.add(group);objects.set(group.userData.id,group);select(group);syncList();return;
+  }
   if(type==='picture'){
     if(!photo)return;content=photo;const a=photo.width/photo.height;
     width=.65;height=width/a;if(height>.7){height=.7;width=height*a;}
@@ -460,7 +542,8 @@ function syncList(){
 }
 function dispose(group){
   releaseAnchor(group);detachVideo(group);scene.remove(group);
-  group.traverse(o=>{o.geometry?.dispose();if(o.material){o.material.map?.dispose();o.material.dispose();}});
+  if(group.userData.type==='model')disposeModelResources(group);
+  else group.traverse(o=>{o.geometry?.dispose();if(o.material){o.material.map?.dispose();o.material.dispose();}});
 }
 function placeOrMove(){
   if(controlsHidden||!editEnabled||!placementReady())return false;
@@ -488,7 +571,7 @@ function processPlacement(){
   try{
     const wasMoving=moving;
     if(placeOrMove())status(wasMoving?'Object moved.':manualMode()?'Object placed at estimated distance.':'Object placed. Touch it to move it.');
-    else status('Choose a photo or message first, or delete an object if the room is full.');
+    else status('Choose the required photo, message or model first, or delete an object if the room is full.');
   }catch(e){console.error(e);status('Placement failed: '+(e.message||'unknown error'));}
 }
 function pick(){
@@ -600,7 +683,7 @@ cameraTouch.addEventListener('pointercancel',e=>endPointer(e,true));
 cameraTouch.addEventListener('lostpointercapture',e=>endPointer(e,true));
 function refresh(){
   const active=!!session, ready=placementReady();
-  const contentReady=type==='tv'||type==='cube'||(type==='picture'?!!photo:!!$('message').value.trim());
+  const contentReady=type==='tv'||type==='cube'||(type==='picture'?!!photo:type==='model'?!!modelAsset:!!$('message').value.trim());
   $('cross').classList.toggle('ready',ready);
   $('place').disabled=!active||!viewerValid||!editEnabled||(!moving&&(!contentReady||objects.size>=30));
   $('place').classList.toggle('wall-ready',ready);
@@ -614,7 +697,7 @@ function refresh(){
   $('count').textContent=objects.size+' object'+(objects.size===1?'':'s');
   if(!active||pendingPlacement)return;
   status(trackingError||(!editEnabled?'Objects locked. Turn editing on to move or place objects.':moving?(ready?'Tap Place here to move '+selected.userData.label+'.':'Aim at the chosen surface to move '+selected.userData.label+'.'):
-    !contentReady?'Choose your '+(type==='picture'?'photo.':'message.'):objects.size>=30?'Room limit reached. Delete an object first.':
+    !contentReady?'Choose your '+(type==='picture'?'photo.':type==='model'?'GLB model.':'message.'):objects.size>=30?'Room limit reached. Delete an object first.':
     manualMode()?(ready?'Placement at '+manualDistance+' m. Tap to place.':'Move slowly to restore tracking.'):
     ready?'Surface found. Place '+labels[type]+' or touch an object.':placementMode==='floor'?'Point at the floor and move slowly.':'Point at a textured wall or switch to Manual wall.'));
 }
@@ -629,7 +712,7 @@ async function begin(){
     session=opened;anchorMode=opened.enabledFeatures&&!Array.from(opened.enabledFeatures).includes('anchors')?'unsupported':'checking';resetUncertain=false;reliableSince=null;editEnabled=true;clearGesture();pendingPlacement=0;lastInput=-Infinity;surfaceReady=false;opened.addEventListener('end',cleanup,{once:true});
     await renderer.xr.setSession(opened);
     bindTrackingSpace(renderer.xr.getReferenceSpace());updateTrackingBadge();
-    $('intro').hidden=true;$('end').hidden=false;$('hideControls').hidden=false;$('sessionControls').hidden=false;setPlacementMode('surface');setControlsHidden(false);
+    $('intro').hidden=true;$('end').hidden=false;$('hideControls').hidden=false;$('sessionControls').hidden=false;setPlacementMode(type==='model'?'floor':'surface');setControlsHidden(false);
     const space=await opened.requestReferenceSpace('viewer');
     const source=await opened.requestHitTestSource({space});
     if(session!==opened){source.cancel();return;}hitSource=source;refresh();
